@@ -27,7 +27,11 @@ fn test_catalog_registers_28_novel_non_cwe_rules_and_keeps_php_count() {
     let catalog = SecurityLinter::get_supported_cve_rules();
     let epic_rules: Vec<_> = catalog
         .iter()
-        .filter(|r| r.rule_id.starts_with("AETHER-"))
+        .filter(|r| {
+            r.rule_id.starts_with("AETHER-")
+                && !r.rule_id.starts_with("AETHER-AI-")
+                && !r.rule_id.starts_with("AETHER-AUTHZ-")
+        })
         .collect();
 
     assert_eq!(epic_rules.len(), 28, "Expected 28 novel AETHER-* rules");

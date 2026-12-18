@@ -164,6 +164,26 @@ export interface CveAnomalyRecord {
   taint_trace?: TaintFlowTrace;
 }
 
+export interface EndpointFieldSpec {
+  name: string;
+  field_type?: string;
+  required?: boolean;
+  source?: string;
+  description?: string;
+}
+
+export interface EndpointDoc {
+  method?: string;
+  path?: string;
+  access_level?: 'public' | 'player' | 'admin' | string;
+  middlewares?: string[];
+  handler?: string;
+  validator?: string;
+  inputs?: EndpointFieldSpec[];
+  outputs?: string[];
+  summary?: string;
+}
+
 interface SymbolMetadata {
   lines?: number;
   file_type?: string;
@@ -179,6 +199,9 @@ interface SymbolMetadata {
   file_max_lines_override?: number;
   violations?: string[];
   cve_anomalies?: CveAnomalyRecord[];
+  access_level?: 'public' | 'player' | 'admin' | string;
+  tags?: string[];
+  endpoint?: EndpointDoc;
 }
 
 export type EditActivityKind = 'none' | 'modif' | 'text' | 'new_file' | 'new_folder' | 'violation';

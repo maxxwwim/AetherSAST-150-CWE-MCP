@@ -1,3 +1,4 @@
+pub mod authz;
 pub mod bubble;
 pub mod dataflow;
 pub mod edge;
@@ -6,6 +7,7 @@ pub mod layout;
 pub mod manifest;
 pub mod reachability;
 
+pub use authz::{AuthzGroupBaseline, AuthzMatrixReport, RouteAuthEntry};
 pub use bubble::{
     AstAttribute, AstMethod, CveAnomalyRecord, LayoutPositions, Point2D, SymbolBubble,
     SymbolKind, SymbolMetadata,

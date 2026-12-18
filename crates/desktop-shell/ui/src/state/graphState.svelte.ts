@@ -493,7 +493,23 @@ export class CockpitState {
         this.applyVisualPluginPack(found, false);
       }
     } catch {
-      // Standalone offline demo: keep built-in packs and apply saved theme
+      // Standalone offline demo: check embedded project visual plugins before falling back to built-in packs
+      const embedded =
+        typeof window !== 'undefined' ? (window as any).__AETHERSCOPE_VISUAL_PLUGINS__ : null;
+      if (embedded && Array.isArray(embedded.plugins) && embedded.plugins.length > 0) {
+        this.customVisualPlugins = embedded.plugins;
+        if (typeof embedded.visual_version === 'number') {
+          this.visualPluginsVersion = embedded.visual_version;
+        }
+        const savedId = typeof localStorage !== 'undefined' ? localStorage.getItem('aether_visual_plugin_id') : null;
+        const preferredId =
+          savedId && this.allVisualPlugins.some((p) => p.id === savedId)
+            ? savedId
+            : embedded.active_visual_plugin || this.activeVisualPluginId;
+        const found = this.allVisualPlugins.find((p) => p.id === preferredId) || BUILTIN_VISUAL_PLUGINS[0];
+        this.applyVisualPluginPack(found, false);
+        return;
+      }
       this.applyVisualPluginPack(this.activeVisualPluginPack, false);
     }
   }
@@ -1004,8 +1020,15 @@ export class CockpitState {
   }
 
   private _syncTimer: any = null;
+  cancelPendingSettingsSync() {
+    if (this._syncTimer) {
+      clearTimeout(this._syncTimer);
+      this._syncTimer = null;
+    }
+  }
+
   syncSettingsToBackend() {
-    if (this._syncTimer) clearTimeout(this._syncTimer);
+    this.cancelPendingSettingsSync();
     this._syncTimer = setTimeout(async () => {
       try {
         await api.saveSettings({
@@ -1429,13 +1452,43 @@ export class CockpitState {
     this.folderEdits = next;
   }
 
+  private normalizeProjectKey(p?: string | null): string {
+    return String(p || '')
+      .replace(/^\\\\\?\\/, '')
+      .replace(/\\/g, '/')
+      .replace(/\/+$/, '')
+      .trim()
+      .toLowerCase();
+  }
+
   // Actions
   setGraph(gIn: AetherGraph, isIncremental = false) {
     const g = decodeCompactGraph(gIn);
     const rawNodes = Array.isArray(g?.nodes) ? g.nodes : [];
     const prevNodes = this.graph.nodes || [];
-    const isSameProject = prevNodes.length > 0 && (!g?.project_name || g.project_name === this.graph.project_name);
-    const incremental = isIncremental || isSameProject;
+    const prevPathKey = this.normalizeProjectKey(this.graph.project_path);
+    const nextPathKey = this.normalizeProjectKey(g?.project_path);
+    const isSameProject =
+      prevNodes.length > 0 &&
+      (prevPathKey && nextPathKey
+        ? prevPathKey === nextPathKey
+        : !g?.project_name || g.project_name === this.graph.project_name);
+    const isProjectSwitch = prevNodes.length > 0 && !isSameProject;
+    // Never treat a different project as an incremental edit (even when triggered by SSE/polling)
+    const incremental = isSameProject && (isIncremental || isSameProject);
+
+    if (isProjectSwitch) {
+      this.cancelPendingSettingsSync();
+      this.knownTrackedFolders.clear();
+      this.lastGitSignature = '';
+      this.prevGitFileStates.clear();
+      this.folderEdits = {};
+      this.activeSymbol = null;
+      this.selectedFolder = null;
+      this.ideOpenFiles = [];
+      this.ideActiveFile = null;
+      this.ideTargetLine = null;
+    }
 
     const prevMap = new Map<string, SymbolBubble>();
     const prevFolders = new Set<string>();
@@ -1806,6 +1859,9 @@ export class CockpitState {
     }
     if (this.engine) {
       this.engine.syncGraphToEngine(!incremental);
+    }
+    if (isProjectSwitch) {
+      this.requestCameraFit();
     }
   }
 

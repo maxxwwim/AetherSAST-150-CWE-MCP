@@ -1,0 +1,96 @@
+schema_version: 1
+id: web3hotel-endpoints
+name: Web3Hotel — Endpoints & API Observatory
+version: 1.0.0
+author: AetherScope Visual Lab
+description: >-
+  Colorisation majestueuse des endpoints Web3Hotel par niveau d'accès
+  (Public émeraude, Joueur cyan, Admin cramoisi, WebSocket améthyste, Validateurs Zod ambre)
+  avec shaders GLSL cristal & grille architecturale.
+enabled: true
+palette:
+  background:
+    - "#050712"
+    - "#0c1f3d"
+    - "#25104a"
+    - "#3b0d3e"
+  layers:
+    ui: "#38bdf8"
+    action: "#22d3ee"
+    domain: "#818cf8"
+    database: "#f59e0b"
+    config: "#64748b"
+    utility: "#94a3b8"
+    docs: "#10b981"
+  severities:
+    CRITICAL: "#ff1e56"
+    HIGH: "#ff8c00"
+    MEDIUM: "#fde047"
+    LOW: "#34d399"
+  contract_warning: "#fb923c"
+overlay:
+  membrane_style: hex_hull
+  edge_style: bezier
+  edge_pulse_speed: 1.35
+  membrane_breath_amp: 0.75
+shaders:
+  backdrop: backdrop.glsl
+  node_sdf: node_sdf.glsl
+  uniforms:
+    grid_scale: 1.15
+    glow_sharpness: 1.25
+    star_density: 0.85
+    nebula_speed: 0.9
+node_rules:
+  - id: web3hotel-admin-endpoints
+    label: "Admin Only (JWT + isAdmin)"
+    badge: "ADMIN"
+    color: "#f43f5e"
+    scale: 1.55
+    always_visible: true
+    match:
+      access_level:
+        - admin
+      symbol_type:
+        - endpoint
+        - ws_endpoint
+  - id: web3hotel-player-http
+    label: "Joueur Authentifié (JWT)"
+    badge: "JOUEUR"
+    color: "#22d3ee"
+    scale: 1.32
+    always_visible: true
+    match:
+      access_level:
+        - player
+      symbol_type:
+        - endpoint
+  - id: web3hotel-public-http
+    label: "Endpoint Public (Ouvert / Optionnel)"
+    badge: "PUBLIC"
+    color: "#10b981"
+    scale: 1.32
+    always_visible: true
+    match:
+      access_level:
+        - public
+      symbol_type:
+        - endpoint
+  - id: web3hotel-ws-events
+    label: "WebSocket Temps Réel (Socket.IO)"
+    badge: "WS"
+    color: "#a855f7"
+    scale: 1.28
+    always_visible: true
+    match:
+      symbol_type:
+        - ws_endpoint
+  - id: web3hotel-zod-validators
+    label: "Validateurs Zod (Schémas I/O)"
+    badge: "ZOD"
+    color: "#fbbf24"
+    scale: 1.15
+    always_visible: false
+    match:
+      file_path_contains:
+        - validators/

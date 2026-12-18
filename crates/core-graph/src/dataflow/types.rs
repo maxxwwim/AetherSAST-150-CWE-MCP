@@ -34,6 +34,8 @@ pub enum SourceKind {
     DatabaseRead,
     EnvironmentVar,
     FunctionArgument,
+    LlmOutput,
+    RagContext,
     Custom(String),
 }
 
@@ -49,6 +51,8 @@ impl SourceKind {
             "DatabaseRead" | "database_read" => SourceKind::DatabaseRead,
             "EnvironmentVar" | "environment_var" | "env_var" => SourceKind::EnvironmentVar,
             "FunctionArgument" | "function_argument" => SourceKind::FunctionArgument,
+            "LlmOutput" | "llm_output" | "ai_output" => SourceKind::LlmOutput,
+            "RagContext" | "rag_context" | "rag_document" => SourceKind::RagContext,
             "Custom" => SourceKind::Custom("Custom".to_string()),
             "custom" => SourceKind::Custom("custom".to_string()),
             other => SourceKind::Custom(other.to_string()),
@@ -133,6 +137,8 @@ impl std::fmt::Display for SourceKind {
             Self::WebSocketPayload => "WebSocket Payload", Self::FileSystemRead => "File System Read",
             Self::DatabaseRead => "Database Read", Self::EnvironmentVar => "Environment Variable",
             Self::FunctionArgument => "Function Argument",
+            Self::LlmOutput => "LLM / Agent Output",
+            Self::RagContext => "RAG External Context",
             Self::Custom(s) => return write!(f, "Custom ({s})"),
         };
         write!(f, "{s}")
@@ -175,6 +181,7 @@ pub enum SinkKind {
     Deserialization,
     CodeEval,
     LdapQuery,
+    LlmPrompt,
     Custom(String),
 }
 
@@ -189,6 +196,7 @@ impl SinkKind {
             "Deserialization" | "deserialization" => SinkKind::Deserialization,
             "CodeEval" | "code_eval" => SinkKind::CodeEval,
             "LdapQuery" | "ldap_query" => SinkKind::LdapQuery,
+            "LlmPrompt" | "llm_prompt" | "system_prompt" => SinkKind::LlmPrompt,
             "Custom" => SinkKind::Custom("Custom".to_string()),
             "custom" => SinkKind::Custom("custom".to_string()),
             other => SinkKind::Custom(other.to_string()),
@@ -274,6 +282,7 @@ impl std::fmt::Display for SinkKind {
             Self::Deserialization => "Insecure Deserialization",
             Self::CodeEval => "Dynamic Code Evaluation",
             Self::LdapQuery => "LDAP Query",
+            Self::LlmPrompt => "LLM System / Prompt Sink (OWASP LLM01)",
             Self::Custom(s) => return write!(f, "Custom ({s})"),
         };
         write!(f, "{s}")

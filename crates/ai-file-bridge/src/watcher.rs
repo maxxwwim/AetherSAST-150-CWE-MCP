@@ -151,6 +151,33 @@ fn watch_filtered_tree(
     Ok(())
 }
 
+fn normalize_watch_root(p: &Path) -> PathBuf {
+    let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = canon.to_string_lossy();
+    PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s))
+}
+
+fn path_belongs_to_root(path: &Path, root: &Path) -> bool {
+    let p_str = path.to_string_lossy();
+    let p_clean = Path::new(p_str.strip_prefix(r"\\?\").unwrap_or(&p_str));
+    let r_str = root.to_string_lossy();
+    let r_clean = Path::new(r_str.strip_prefix(r"\\?\").unwrap_or(&r_str));
+    #[cfg(windows)]
+    {
+        let p_norm = p_clean.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+        let r_norm = r_clean
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        p_norm == r_norm || p_norm.starts_with(&format!("{}/", r_norm))
+    }
+    #[cfg(not(windows))]
+    {
+        p_clean.starts_with(r_clean)
+    }
+}
+
 pub struct FileWatcherBridge {
     watcher: Mutex<RecommendedWatcher>,
     rx: Receiver<notify::Result<Event>>,
@@ -159,7 +186,7 @@ pub struct FileWatcherBridge {
 
 impl FileWatcherBridge {
     pub fn new<P: AsRef<Path>>(root: P) -> Result<Self, notify::Error> {
-        let root_buf = root.as_ref().to_path_buf();
+        let root_buf = normalize_watch_root(root.as_ref());
         let (tx, rx) = channel();
 
         let mut watcher = RecommendedWatcher::new(
@@ -172,7 +199,7 @@ impl FileWatcherBridge {
         let aether_plugins = root_buf.join(".aether").join("plugins");
         let _ = std::fs::create_dir_all(&aether_plugins);
 
-        watch_filtered_tree(&mut watcher, root.as_ref(), 0)?;
+        watch_filtered_tree(&mut watcher, &root_buf, 0)?;
 
         Ok(Self {
             watcher: Mutex::new(watcher),
@@ -181,16 +208,28 @@ impl FileWatcherBridge {
         })
     }
 
-    /// Met à jour dynamiquement le dossier racine surveillé lorsque l'utilisateur change de projet
+    /// Met à jour dynamiquement le dossier racine surveillé lorsque l'utilisateur change de projet.
+    /// Remplace complètement le watcher OS et le canal mpsc afin de libérer 100% des sous-dossiers
+    /// surveillés de l'ancien projet et empêcher tout événement fantôme d'un dossier précédent.
     pub fn switch_root<P: AsRef<Path>>(&mut self, new_root: P) -> Result<(), notify::Error> {
-        let new_buf = new_root.as_ref().to_path_buf();
+        let new_buf = normalize_watch_root(new_root.as_ref());
         if self.project_root != new_buf && new_buf.is_dir() {
             let aether_plugins = new_buf.join(".aether").join("plugins");
             let _ = std::fs::create_dir_all(&aether_plugins);
+
+            let (new_tx, new_rx) = channel();
+            let mut new_watcher = RecommendedWatcher::new(
+                move |res| {
+                    let _ = new_tx.send(res);
+                },
+                Config::default().with_poll_interval(Duration::from_millis(100)),
+            )?;
+            watch_filtered_tree(&mut new_watcher, &new_buf, 0)?;
+
             if let Ok(mut w) = self.watcher.lock() {
-                let _ = w.unwatch(&self.project_root);
-                watch_filtered_tree(&mut w, &new_buf, 0)?;
+                *w = new_watcher;
             }
+            self.rx = new_rx;
             self.project_root = new_buf;
         }
         Ok(())
@@ -203,7 +242,7 @@ impl FileWatcherBridge {
             if let Ok(event) = res {
                 if event.kind.is_modify() || event.kind.is_create() || event.kind.is_remove() {
                     for path in event.paths {
-                        if path == self.project_root {
+                        if path == self.project_root || !path_belongs_to_root(&path, &self.project_root) {
                             continue;
                         }
                         let file_name = path

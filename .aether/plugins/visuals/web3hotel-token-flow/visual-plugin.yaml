@@ -1,0 +1,182 @@
+schema_version: 1
+id: web3hotel-token-flow
+name: "Web3Hotel — Dégradé Frontend → Blood DB"
+version: 1.1.0
+author: AetherScope Visual Lab
+description: >-
+  Dégradé chromatique continu du Frontend (Cyan Glacé #38bdf8) jusqu'à la
+  Base PostgreSQL Blood DB (Rouge Sang #b91c1c) en passant par les Routeurs,
+  Endpoints API/WS, Guards Zod, Tokens JWT/Auth, Logique Métier, Pixels/Escrow
+  et Pont NFT Web3 — avec flux en dégradé et requêtes/data au survol.
+enabled: true
+palette:
+  background:
+    - "#041222"
+    - "#170b2b"
+    - "#2b0614"
+    - "#590915"
+  layers:
+    ui: "#38bdf8"
+    action: "#8b5cf6"
+    domain: "#ec4899"
+    database: "#dc2626"
+    config: "#64748b"
+    utility: "#94a3b8"
+    docs: "#38bdf8"
+  severities:
+    CRITICAL: "#ff1e56"
+    HIGH: "#ff8c00"
+    MEDIUM: "#fde047"
+    LOW: "#38bdf8"
+  contract_warning: "#fb923c"
+overlay:
+  membrane_style: hex_hull
+  edge_style: orthogonal_pcb
+  edge_pulse_speed: 1.85
+  membrane_breath_amp: 0.42
+shaders:
+  backdrop: backdrop.glsl
+  node_sdf: node_sdf.glsl
+  uniforms:
+    grid_scale: 1.20
+    glow_sharpness: 1.40
+    star_density: 0.55
+    nebula_speed: 0.90
+node_rules:
+  - id: tok-auth-jwt-nonce
+    label: "5 · Tokens Auth (JWT / Nonce / CSRF / Vault)"
+    badge: "5·AUTH"
+    color: "#d946ef"
+    scale: 1.50
+    always_visible: true
+    match:
+      file_path_contains:
+        - middleware/auth
+        - middleware/isadmin
+        - authcontroller
+        - authroutes
+        - authvalidator
+        - cryptoutils
+        - pages/login
+  - id: tok-web3-nft-bridge
+    label: "8 · Pont Web3 / NFT & Topup (On-Chain)"
+    badge: "8·NFT"
+    color: "#ef4444"
+    scale: 1.52
+    always_visible: true
+    match:
+      file_path_contains:
+        - walletcontroller
+        - walletroutes
+        - walletvalidator
+        - nftwithdrawalrequest
+        - pixeltopuporder
+  - id: tok-economy-pixels
+    label: "7 · Économie Pixels / Escrow / Trade / Tax"
+    badge: "7·PIXELS"
+    color: "#f43f5e"
+    scale: 1.48
+    always_visible: true
+    match:
+      file_path_contains:
+        - economyservice
+        - minigameeconomyservice
+        - settlement.js
+        - taxpool
+        - transaction.js
+        - minigamematch
+        - marketplacecontroller
+        - marketplaceroutes
+        - marketplacelisting
+        - tradecontroller
+        - traderoutes
+        - tradesession
+        - shopcontroller
+        - shoproutes
+  - id: pipe-blood-db
+    label: "9 · PostgreSQL Blood DB (Models & Migrations)"
+    badge: "9·BLOOD DB"
+    color: "#dc2626"
+    scale: 1.58
+    always_visible: true
+    match:
+      file_path_contains:
+        - models/
+        - config/db
+        - config/migration
+        - migrations/
+  - id: pipe-transport-endpoints
+    label: "3 · Endpoints HTTP & WebSocket (Requêtes)"
+    badge: "3·API/WS"
+    color: "#8b5cf6"
+    scale: 1.38
+    always_visible: true
+    match:
+      symbol_type:
+        - endpoint
+        - ws_endpoint
+        - form
+  - id: pipe-transport-routes
+    label: "2 · Routeurs Express & Pont Socket.IO"
+    badge: "2·ROUTE"
+    color: "#6366f1"
+    scale: 1.32
+    always_visible: true
+    match:
+      file_path_contains:
+        - routes/
+        - backend/index.js
+        - frontend/src/socket.js
+        - useroomsocket
+  - id: tok-symbol-refs
+    label: "7b · Symboles Token / Balance / Escrow"
+    badge: "7·TOKEN"
+    color: "#fb7185"
+    scale: 1.36
+    always_visible: true
+    match:
+      name_contains:
+        - token
+        - nonce
+        - pixel
+        - balance
+        - escrow
+        - withdraw
+        - topup
+        - mint
+        - nft
+        - csrf
+        - wallet
+        - trade
+        - tax
+  - id: pipe-guards-validators
+    label: "4 · Garde-fous I/O (Zod / RateLimit / Middleware)"
+    badge: "4·GUARD"
+    color: "#a855f7"
+    scale: 1.24
+    always_visible: false
+    match:
+      file_path_contains:
+        - validators/
+        - middleware/
+  - id: pipe-logic-services
+    label: "6 · Logique Métier (Controllers / Services / Engine)"
+    badge: "6·LOGIC"
+    color: "#ec4899"
+    scale: 1.22
+    always_visible: false
+    match:
+      file_path_contains:
+        - controllers/
+        - services/
+        - minigames/
+        - engine/
+  - id: pipe-client-frontend
+    label: "1 · Frontend Client (React / UI / Hooks)"
+    badge: "1·FRONT"
+    color: "#38bdf8"
+    scale: 1.26
+    always_visible: true
+    match:
+      file_path_contains:
+        - frontend/src/

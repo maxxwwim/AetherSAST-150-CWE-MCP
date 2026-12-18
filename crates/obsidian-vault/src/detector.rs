@@ -38,6 +38,7 @@ impl Default for DetectorOptions {
                 "bin".to_string(),
                 "obj".to_string(),
                 "dist".to_string(),
+                "dist-admin".to_string(),
                 "build".to_string(),
                 ".turbo".to_string(),
                 ".next".to_string(),

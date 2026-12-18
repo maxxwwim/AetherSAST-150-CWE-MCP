@@ -12,7 +12,7 @@ Le graphe 3D WebGL 2 tourne en continu sur le port `3030` et audite chaque modif
 ---
 
 ## ⚡ 1. WORKFLOW MCP COMBINÉ EN 3 APPELS (ZÉRO COMMANDES REDONDANTES)
-Les commandes MCP d'AetherScope sont **consolidées en 10 outils combinés** pour minimiser les appels d'outils :
+Les commandes MCP d'AetherScope sont **consolidées en 12 outils combinés** pour minimiser les appels d'outils :
 
 1. **Au Démarrage / Diagnostic Global (1 seul appel 4-en-1) :**
    - Exécute **`aetherscope_get_graph_summary({"path": ".", "rescan": false, "include_tasks": true})`**
@@ -30,7 +30,7 @@ Les commandes MCP d'AetherScope sont **consolidées en 10 outils combinés** pou
 
 ---
 
-## 🛠️ 2. RÉFÉRENTIEL DES 10 COMMANDES MCP COMBINÉES (`aetherscope_*`)
+## 🛠️ 2. RÉFÉRENTIEL DES 12 COMMANDES MCP COMBINÉES (`aetherscope_*`)
 Spécifie toujours les paramètres exacts lors de tes appels MCP :
 
 1. **`aetherscope_get_graph_summary(path?, rescan?, include_tasks?, severity?)`** *(4-en-1)*
@@ -43,8 +43,8 @@ Spécifie toujours les paramètres exacts lors de tes appels MCP :
    - Permute instantanément la visualisation 3D entre `"code"` (topologie AST) et `"vault"` (graphe de connaissances Obsidian).
 5. **`aetherscope_manage_tasks(action, task_id?, title?, kind?, target_symbol?, target_file?, priority?, status?, progress?, progress_note?, initial_readme?, full_readme?, status_filter?)`** *(4-en-1)*
    - Gère tout le cycle de vie des tâches dans `.aether/tasks/` via `action`: `"list"`, `"create"`, `"update"` ou `"delete"`.
-6. **`aetherscope_verify_patch(files_modified, task_id?, status?, progress?, progress_note?, chat_message?)`** *(4-en-1)*
-   - Pare-Feu IA Temps Réel (< 50 ms) : vérifie les fichiers modifiés (`files_modified: ["..."]`), valide les 222+ règles CWE/AETHER-*, la protection `SecretGuard`, l'atteignabilité Source-to-Sink et les contrats `README.md` (imports interdits, max lignes, BLAKE3). Si `[PATCH_APPROVED]`, met à jour `task_id` et envoie `chat_message` dans le HUD.
+6. **`aetherscope_verify_patch(files_modified, draft_contents?, dry_run?, output_format?, task_id?, status?, progress?, progress_note?, chat_message?)`** *(4-en-1 + Dry-Run)*
+   - Pare-Feu IA Temps Réel (< 50 ms) : vérifie les fichiers modifiés sur disque OU en mémoire avant écriture (`draft_contents`, `dry_run: true`), renvoie extraits de code `±3` lignes + `structuredContent` JSON + chaînes d'exploit, valide 222+ règles CWE/AETHER-*, plugins YAML custom, `SecretGuard` et contrats EARS/BLAKE3. Si `[PATCH_APPROVED]` (hors dry-run), met à jour `task_id` et envoie `chat_message` dans le HUD.
 7. **`aetherscope_chat(action?, text?, thought?, target_symbol?)`** *(2-en-1)*
    - `action: "send"` (défaut si `text` fourni) : affiche un debrief Markdown dans le Chat Copilot d'AetherScope et centre la caméra sur `target_symbol`.
    - `action: "history"` : récupère l'historique des échanges du cockpit.
@@ -53,9 +53,14 @@ Spécifie toujours les paramètres exacts lors de tes appels MCP :
 9. **`aetherscope_teleport_camera(target, action, details)`**
    - Déplacement rapide de la caméra 3D WebGL et mise à jour du fil d'Ariane stellaire sans recharger le contrat complet.
 10. **`aetherscope_scan_project(path?)`**
-    - Déclenche un rescan AST/SAST parallèle complet du projet cible et rafraîchit le graphe.
+    - Déclenche un rescan AST/SAST parallèle complet du projet actif et rafraîchit le graphe.
+11. **`aetherscope_load_project(path, exclusions?, view_mode?)`**
+    - Charge et ouvre un nouveau dossier projet dans le Cockpit 3D WebGL 2 d'AetherScope, bascule le FileWatcher en direct et synchronise la session MCP.
+12. **`aetherscope_triage_finding(action?, cwe_id?, rule_id?, file_path?, line_number?, justification?, sanitizer_symbol?, register_sanitizer?, sanitizer_pattern?, output_format?)`** *(4-en-1)*
+    - Dialogue SAST ↔ IA : `action: "explain"` (défaut) fournit extrait `±4` lignes, chaîne Taint, exemple Before/After adapté à la stack et liste des sanitizers déjà présents dans le repo ; `action: "false_positive" | "confirm" | "wont_fix" | "list"` consigne un triage auditable dans `.aether/sast_triage.json` et peut enregistrer un sanitizer déclaratif dans `.aether/plugins/ai-triage-sanitizers/plugin.yaml`.
 
-*(Note : les anciens noms d'outils unitaires restent supportés en alias rétrocompatibles par le serveur MCP, mais privilégie toujours les 10 commandes combinées ci-dessus).*
+*(Ressources temps réel abonnables via `resources/subscribe` : `aether://chat/inbox` et `aether://sast/diff`.)*
+*(Note : les anciens noms d'outils unitaires restent supportés en alias rétrocompatibles par le serveur MCP, mais privilégie toujours les 12 commandes combinées ci-dessus).*
 
 ---
 

@@ -2,6 +2,7 @@ use core_graph::dataflow::{
     DataflowEdge, DataflowGraph, SanitizerRule, SinkKind, SourceKind, SsaVar,
     TaintRuleSet, TaintSink, TaintSource, TaintStepKind,
 };
+use rayon::prelude::*;
 use regex::Regex;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -92,6 +93,43 @@ struct FunctionMeta {
     return_var: Option<SsaVar>,
 }
 
+#[derive(Default)]
+struct LocalDfg<'a> {
+    sanitizers: &'a [SanitizerRule],
+    vars: Vec<SsaVar>,
+    edges: Vec<DataflowEdge>,
+    sources: Vec<TaintSource>,
+    sinks: Vec<TaintSink>,
+}
+
+impl<'a> LocalDfg<'a> {
+    fn new(sanitizers: &'a [SanitizerRule]) -> Self {
+        Self {
+            sanitizers,
+            vars: Vec::new(),
+            edges: Vec::new(),
+            sources: Vec::new(),
+            sinks: Vec::new(),
+        }
+    }
+
+    fn add_var(&mut self, var: SsaVar) {
+        self.vars.push(var);
+    }
+
+    fn add_edge(&mut self, edge: DataflowEdge) {
+        self.edges.push(edge);
+    }
+
+    fn add_source(&mut self, source: TaintSource) {
+        self.sources.push(source);
+    }
+
+    fn add_sink(&mut self, sink: TaintSink) {
+        self.sinks.push(sink);
+    }
+}
+
 /// Multi-language AST Taint & SSA Dataflow Extractor
 pub struct TaintExtractor;
 
@@ -126,19 +164,46 @@ impl TaintExtractor {
         let mut dfg = DataflowGraph::new();
         dfg.apply_rule_set(rules);
 
+        let sanitizers_ref = dfg.sanitizers.clone();
+
+        // Pass 1: Parallel intra-procedural SSA extraction & def-use per file
+        let per_file: Vec<(LocalDfg<'_>, Vec<(String, FunctionMeta)>, Vec<CallSite>)> = files
+            .par_iter()
+            .map(|&(file_path, content)| {
+                let mut local_dfg = LocalDfg::new(&sanitizers_ref);
+                let mut local_funcs = Vec::new();
+                let mut local_calls = Vec::new();
+                Self::extract_file_intra(
+                    file_path,
+                    content,
+                    rules,
+                    &mut local_dfg,
+                    &mut local_funcs,
+                    &mut local_calls,
+                );
+                (local_dfg, local_funcs, local_calls)
+            })
+            .collect();
+
         let mut functions: HashMap<String, FunctionMeta> = HashMap::new();
         let mut call_sites: Vec<CallSite> = Vec::new();
-
-        // Pass 1: Intra-procedural SSA extraction & def-use per file
-        for &(file_path, content) in files {
-            Self::extract_file_intra(
-                file_path,
-                content,
-                rules,
-                &mut dfg,
-                &mut functions,
-                &mut call_sites,
-            );
+        for (local_dfg, local_funcs, local_calls) in per_file {
+            for v in local_dfg.vars {
+                dfg.add_var(v);
+            }
+            for e in local_dfg.edges {
+                dfg.add_edge(e);
+            }
+            for s in local_dfg.sources {
+                dfg.add_source(s);
+            }
+            for k in local_dfg.sinks {
+                dfg.add_sink(k);
+            }
+            for (k, v) in local_funcs {
+                functions.insert(k, v);
+            }
+            call_sites.extend(local_calls);
         }
 
         // Pass 2: Inter-procedural propagation (caller arguments -> callee params, return -> caller LHS)
@@ -152,8 +217,8 @@ impl TaintExtractor {
         file_path: &str,
         content: &str,
         rules: &TaintRuleSet,
-        dfg: &mut DataflowGraph,
-        functions: &mut HashMap<String, FunctionMeta>,
+        dfg: &mut LocalDfg<'_>,
+        functions: &mut Vec<(String, FunctionMeta)>,
         call_sites: &mut Vec<CallSite>,
     ) {
         let is_php = file_path.ends_with(".php") || file_path.ends_with(".phtml");
@@ -305,7 +370,7 @@ impl TaintExtractor {
                     dfg.add_var(var);
                 }
 
-                functions.insert(
+                functions.push((
                     fn_name.clone(),
                     FunctionMeta {
                         name: fn_name,
@@ -314,7 +379,7 @@ impl TaintExtractor {
                         params: func_params,
                         return_var: None,
                     },
-                );
+                ));
             }
 
             if !is_py && in_function && brace_depth <= 0 && (open_braces > 0 || close_braces > 0) {
@@ -322,7 +387,7 @@ impl TaintExtractor {
                 current_scope = "global".to_string();
             }
 
-            // Detect Source (HTTP input, query params, etc.)
+            // Detect Source (HTTP input, query params, LLM output, RAG context)
             let is_http_source = trimmed.contains("$_GET")
                 || trimmed.contains("$_POST")
                 || trimmed.contains("$_REQUEST")
@@ -332,6 +397,20 @@ impl TaintExtractor {
                 || trimmed.contains("req.params")
                 || trimmed.contains("request.args")
                 || trimmed.contains("request.form");
+
+            let is_llm_output_source = trimmed.contains("choices[0]")
+                || trimmed.contains("completions.create(")
+                || trimmed.contains("messages.create(")
+                || trimmed.contains("generate_content(")
+                || trimmed.contains("llm.invoke(")
+                || trimmed.contains("model.generate(")
+                || trimmed.contains("tool_call.arguments")
+                || trimmed.contains("tool_calls[");
+
+            let is_rag_source = trimmed.contains("similarity_search(")
+                || trimmed.contains("retriever.invoke(")
+                || trimmed.contains("retriever.get_relevant_documents(")
+                || trimmed.contains("vector_store.search(");
 
             // Detect Assignment
             let mut assign_parsed: Option<(String, String)> = None;
@@ -372,6 +451,20 @@ impl TaintExtractor {
                     let source = TaintSource::new(lhs_var.clone(), src_kind, "*")
                         .with_description(format!("Source assignment at {}:{}", file_path, line_num));
                     dfg.add_source(source);
+                } else if is_llm_output_source {
+                    let source = TaintSource::new(lhs_var.clone(), SourceKind::LlmOutput, "*")
+                        .with_description(format!(
+                            "Untrusted LLM output assignment at {}:{}",
+                            file_path, line_num
+                        ));
+                    dfg.add_source(source);
+                } else if is_rag_source {
+                    let source = TaintSource::new(lhs_var.clone(), SourceKind::RagContext, "*")
+                        .with_description(format!(
+                            "External RAG document retrieval at {}:{}",
+                            file_path, line_num
+                        ));
+                    dfg.add_source(source);
                 }
 
                 // Declarative plugin taint_sources matching RHS or full line
@@ -389,7 +482,7 @@ impl TaintExtractor {
                 // Check if RHS is a sanitizer call
                 let mut is_sanitizer_edge = false;
                 let mut matched_sanitizer = None;
-                for rule in &dfg.sanitizers {
+                for rule in dfg.sanitizers {
                     if rule.matches_for_path(&rhs, "*", file_path) {
                         is_sanitizer_edge = true;
                         matched_sanitizer = Some(rule.name.clone());
@@ -480,7 +573,7 @@ impl TaintExtractor {
                 if let Some(v_name) = ret_vars.first() {
                     if let Some(&v_ver) = scope_versions.get(v_name) {
                         let ret_var = SsaVar::new(v_name.clone(), v_ver, current_scope.clone(), line_num).with_file(file_path);
-                        if let Some(f_meta) = functions.get_mut(&current_scope) {
+                        if let Some((_, f_meta)) = functions.iter_mut().rev().find(|(k, _)| k == &current_scope) {
                             f_meta.return_var = Some(ret_var);
                         }
                     }
@@ -511,7 +604,7 @@ impl TaintExtractor {
         scope_versions: &HashMap<String, usize>,
         is_php: bool,
         rules: &TaintRuleSet,
-        dfg: &mut DataflowGraph,
+        dfg: &mut LocalDfg<'_>,
     ) {
         let is_fn_decl = trimmed.starts_with("fn ")
             || trimmed.starts_with("pub fn ")
@@ -625,6 +718,35 @@ impl TaintExtractor {
                 }
             }
         }
+
+        // 5. OWASP LLM01 / CWE-77 Prompt Injection Sinks
+        let is_llm_prompt_sink = trimmed.contains("completions.create(")
+            || trimmed.contains("messages.create(")
+            || trimmed.contains("generate_content(")
+            || trimmed.contains("llm.invoke(")
+            || (trimmed.contains("system_prompt") && trimmed.contains('='))
+            || (trimmed.contains("system_instruction") && trimmed.contains('='));
+
+        if is_llm_prompt_sink && !is_fn_decl {
+            // Inspect only RHS of an assignment so the LHS receiving LLM output is never treated as a prompt input
+            let sink_expr = trimmed
+                .split_once('=')
+                .map(|(_, rhs)| rhs)
+                .unwrap_or(trimmed);
+            let used_vars = extract_vars_in_expr(sink_expr, is_php, scope_versions);
+            for v in used_vars {
+                if let Some(&ver) = scope_versions.get(&v) {
+                    let var = SsaVar::new(v.clone(), ver, scope.to_string(), line_num).with_file(file_path);
+                    let sink = TaintSink::new(var, SinkKind::LlmPrompt, "CWE-77")
+                        .with_rule("AETHER-AI-PROMPT-INJECTION-TAINT", "CRITICAL")
+                        .with_description(format!(
+                            "Untrusted data flowing into LLM prompt sink at {}:{}",
+                            file_path, line_num
+                        ));
+                    dfg.add_sink(sink);
+                }
+            }
+        }
     }
 
     /// Links call sites across functions (Inter-procedural propagation)
@@ -633,6 +755,9 @@ impl TaintExtractor {
         functions: &HashMap<String, FunctionMeta>,
         call_sites: &[CallSite],
     ) {
+        let mut shortcuts_by_line: HashMap<usize, Vec<(SsaVar, SsaVar)>> = HashMap::new();
+        let mut pending_edges: Vec<DataflowEdge> = Vec::new();
+
         for call in call_sites {
             if let Some(target_meta) = functions.get(&call.callee) {
                 // Link Caller arguments -> Callee parameters
@@ -665,21 +790,21 @@ impl TaintExtractor {
                                 target_meta.name, arg_var.display_id(), param_name
                             )),
                         };
-                        dfg.add_edge(edge);
+                        pending_edges.push(edge);
                     }
                 }
 
                 // Link Callee return value -> Caller LHS variable
                 if let Some(ref lhs_var) = call.lhs_var {
                     if let Some(ref ret_var) = target_meta.return_var {
-                        // Remove direct intra-procedural shortcut edges (arg -> lhs_var) on this call line
-                        // so taint flows accurately through the callee body (preserving any sanitization inside callee).
-                        dfg.edges.retain(|e| {
-                            !(e.line == call.line
-                                && e.to_var == *lhs_var
-                                && !e.is_sanitizer
-                                && call.arg_vars.iter().any(|av| av == &e.from_var))
-                        });
+                        // Mark direct intra-procedural shortcut edges (arg -> lhs_var) on this call line
+                        // for batch removal so taint flows accurately through the callee body.
+                        if !call.arg_vars.is_empty() {
+                            let entry = shortcuts_by_line.entry(call.line).or_default();
+                            for av in &call.arg_vars {
+                                entry.push((lhs_var.clone(), av.clone()));
+                            }
+                        }
 
                         let edge = DataflowEdge {
                             from_var: ret_var.clone(),
@@ -698,10 +823,29 @@ impl TaintExtractor {
                                 lhs_var.display_id()
                             )),
                         };
-                        dfg.add_edge(edge);
+                        pending_edges.push(edge);
                     }
                 }
             }
+        }
+
+        if !shortcuts_by_line.is_empty() {
+            dfg.edges.retain(|e| {
+                if e.is_sanitizer {
+                    return true;
+                }
+                if let Some(pairs) = shortcuts_by_line.get(&e.line) {
+                    !pairs
+                        .iter()
+                        .any(|(lhs, av)| e.to_var == *lhs && e.from_var == *av)
+                } else {
+                    true
+                }
+            });
+        }
+
+        for edge in pending_edges {
+            dfg.add_edge(edge);
         }
     }
 }
@@ -715,16 +859,16 @@ fn extract_vars_in_expr(
     let mut vars = Vec::new();
     if is_php {
         for cap in re_php_var().captures_iter(expr) {
-            let v = cap[1].to_string();
-            if (known_vars.contains_key(&v) || v.starts_with('$')) && !vars.contains(&v) {
-                vars.push(v);
+            let v = &cap[1];
+            if (known_vars.contains_key(v) || v.starts_with('$')) && !vars.iter().any(|x| x == v) {
+                vars.push(v.to_string());
             }
         }
     } else {
         for cap in re_ident().captures_iter(expr) {
-            let v = cap[1].to_string();
-            if known_vars.contains_key(&v) && !vars.contains(&v) {
-                vars.push(v);
+            let v = &cap[1];
+            if known_vars.contains_key(v) && !vars.iter().any(|x| x == v) {
+                vars.push(v.to_string());
             }
         }
     }

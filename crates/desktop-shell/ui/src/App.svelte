@@ -248,8 +248,19 @@
 
     let isRefreshingGraph = false;
     let pendingGraphRefresh = false;
+    let pendingProjectReload = false;
 
-    async function refreshGraphIncremental() {
+    function normProjectKey(p?: string | null): string {
+      return String(p || '')
+        .replace(/^\\\\\?\\/, '')
+        .replace(/\\/g, '/')
+        .replace(/\/+$/, '')
+        .trim()
+        .toLowerCase();
+    }
+
+    async function refreshGraphIncremental(forceFullProjectReload = false) {
+      if (forceFullProjectReload) pendingProjectReload = true;
       if (isRefreshingGraph) {
         pendingGraphRefresh = true;
         return;
@@ -257,13 +268,38 @@
       isRefreshingGraph = true;
       try {
         do {
+          const prevKey = normProjectKey(cockpitState.graph.project_path);
+          const reloadAll = pendingProjectReload;
           pendingGraphRefresh = false;
+          pendingProjectReload = false;
           const updated = await api.getGraph();
-          cockpitState.setGraph(updated, true);
-          await Promise.allSettled([
-            cockpitState.syncProjectStatus(),
-            cockpitState.fetchGitStatus(true),
-          ]);
+          const nextKey = normProjectKey(updated?.project_path);
+          const projectChanged = reloadAll || (Boolean(prevKey) && Boolean(nextKey) && prevKey !== nextKey);
+          cockpitState.setGraph(updated, !projectChanged);
+          if (projectChanged) {
+            const [tasksRes, settingsRes] = await Promise.allSettled([
+              api.getTasks(),
+              api.getSettings(),
+              cockpitState.syncProjectStatus(),
+              cockpitState.fetchGitStatus(true),
+              cockpitState.loadVisualPlugins(true),
+            ]);
+            if (tasksRes.status === 'fulfilled' && Array.isArray(tasksRes.value)) {
+              cockpitState.tasks = tasksRes.value;
+            }
+            if (settingsRes.status === 'fulfilled' && settingsRes.value) {
+              const s = settingsRes.value;
+              if (Array.isArray(s.ignored_cwes)) cockpitState.settings.ignoredCwes = s.ignored_cwes;
+              if (Array.isArray(s.exclusions) && s.exclusions.length > 0) cockpitState.settings.exclusions = s.exclusions;
+              if (Array.isArray(s.active_cve_rules)) cockpitState.settings.activeCveRules = s.active_cve_rules;
+              cockpitState.filterVersion += 1;
+            }
+          } else {
+            await Promise.allSettled([
+              cockpitState.syncProjectStatus(),
+              cockpitState.fetchGitStatus(true),
+            ]);
+          }
         } while (pendingGraphRefresh);
       } finally {
         isRefreshingGraph = false;
@@ -275,6 +311,8 @@
       visual_version?: number;
       fs_version?: number;
       changed_files?: string[];
+      kind?: string;
+      project_path?: string;
     }) {
       cockpitState.liveConnected = true;
       if (cockpitState.isDemoMode) {
@@ -284,6 +322,12 @@
       if (Array.isArray(res?.changed_files) && res.changed_files.length > 0) {
         cockpitState.lastChangedFiles = res.changed_files;
       }
+
+      const curKey = normProjectKey(cockpitState.graph.project_path);
+      const evtKey = normProjectKey(res?.project_path);
+      const projectSwitched =
+        res?.kind === 'project_loaded' ||
+        (Boolean(curKey) && Boolean(evtKey) && curKey !== evtKey);
 
       let fsChanged = false;
       if (typeof res?.fs_version === 'number') {
@@ -298,17 +342,20 @@
 
       let graphChanged = false;
       if (typeof res?.version === 'number') {
-        if (cockpitState.graphVersion > 0 && res.version !== cockpitState.graphVersion) {
+        if ((cockpitState.graphVersion > 0 && res.version !== cockpitState.graphVersion) || projectSwitched) {
           cockpitState.graphVersion = res.version;
           graphChanged = true;
           if (!fsChanged) {
             cockpitState.fsVersion += 1;
             cockpitState.lastExternalSyncTs = Date.now();
           }
-          await refreshGraphIncremental();
+          await refreshGraphIncremental(projectSwitched);
         } else if (cockpitState.graphVersion === 0) {
           cockpitState.graphVersion = res.version;
         }
+      } else if (projectSwitched) {
+        graphChanged = true;
+        await refreshGraphIncremental(true);
       }
 
       if (fsChanged && !graphChanged) {

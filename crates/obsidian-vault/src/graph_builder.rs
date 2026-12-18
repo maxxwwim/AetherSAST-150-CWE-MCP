@@ -252,6 +252,7 @@ pub fn create_note_bubble(rel_path: &str, doc: &ParsedNote) -> SymbolBubble {
         file_max_lines_override: None,
         violations: Vec::new(),
         cve_anomalies: Vec::new(),
+        ..Default::default()
     };
 
     bubble
@@ -467,6 +468,7 @@ pub fn build_vault_graph(
         edges,
         stats,
         dataflow_graph: None,
+        authz_matrix: None,
     }
 }
 

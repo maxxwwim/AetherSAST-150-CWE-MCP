@@ -2,7 +2,10 @@ import uuid
 import re
 from flask import Flask, render_template, request, jsonify, session, redirect
 from services.manifest_generator import build_server_manifest
-from services.store_service import get_store_items, get_item_by_id, process_checkout, ORDERS_HISTORY
+from services.store_service import (
+    get_store_items, get_item_by_id, process_checkout, ORDERS_HISTORY,
+    is_admin, require_admin, admin_login, admin_logout, update_store_item
+)
 from services.player_service import get_leaderboards, get_player_profile
 from services.server_status_service import get_live_server_status
 from services.market_service import get_market_minerals
@@ -20,9 +23,10 @@ def slugify(text: str) -> str:
 
 @app.context_processor
 def inject_global_status():
-    """Injecte le statut du serveur dans tous les templates pour la navbar et le footer."""
+    """Injecte le statut du serveur et le flag admin dans tous les templates."""
     return {
-        "server_status": get_live_server_status()
+        "server_status": get_live_server_status(),
+        "is_admin": is_admin()
     }
 
 # ========================================================
@@ -65,6 +69,12 @@ def redirect_grades():
 @app.route("/cles")
 def redirect_keys():
     return redirect("/boutique?cat=keys")
+
+@app.route("/mobilier")
+@app.route("/meubles")
+@app.route("/furniture")
+def redirect_furniture():
+    return redirect("/boutique?cat=furniture")
 
 @app.route("/shop")
 def redirect_shop():
@@ -124,7 +134,64 @@ def checkout():
     return render_template("partials/cart.html", cart=[], cart_total=0.0, order_success=order)
 
 # ========================================================
-# 3. JOUEURS & CLASSEMENTS
+# 3. ADMIN — AUTHENTIFICATION & ÉDITION BOUTIQUE (SRV-SIDE BLOCK)
+# ========================================================
+
+@app.route("/api/admin/login", methods=["POST"])
+def admin_login_route():
+    username = request.form.get("admin_user", "").strip()
+    password = request.form.get("admin_pass", "").strip()
+    if admin_login(username, password):
+        return redirect(request.referrer or "/boutique")
+    return redirect("/boutique?login_error=1")
+
+@app.route("/api/admin/logout", methods=["POST"])
+def admin_logout_route():
+    admin_logout()
+    return redirect("/boutique")
+
+@app.route("/api/admin/store/item/update", methods=["POST"])
+@require_admin
+def admin_update_item():
+    """Modifie le nom, le prix ou la catégorie d'un item — ADMIN ONLY, bloqué côté serveur."""
+    item_id = request.form.get("item_id", "").strip()
+    new_name = request.form.get("name")
+    new_price = request.form.get("price")
+    new_category = request.form.get("category")
+
+    if not item_id:
+        return jsonify({"error": "item_id manquant"}), 400
+
+    try:
+        price_val = float(new_price) if new_price and new_price.strip() else None
+    except ValueError:
+        return jsonify({"error": "Prix invalide"}), 400
+
+    try:
+        updated = update_store_item(
+            item_id,
+            name=new_name.strip() if new_name and new_name.strip() else None,
+            price=price_val,
+            category=new_category.strip() if new_category and new_category.strip() else None
+        )
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
+    if not updated:
+        return jsonify({"error": "Item introuvable"}), 404
+
+    # Redirection propre vers la boutique
+    cat = request.form.get("current_cat", "all")
+    redirect_url = f"/boutique?cat={cat}"
+    if request.headers.get("HX-Request"):
+        from flask import make_response
+        resp = make_response("", 200)
+        resp.headers["HX-Redirect"] = redirect_url
+        return resp
+    return redirect(redirect_url)
+
+# ========================================================
+# 4. JOUEURS & CLASSEMENTS
 # ========================================================
 
 @app.route("/joueurs")

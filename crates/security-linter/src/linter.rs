@@ -908,6 +908,8 @@ impl SecurityLinter {
         rules.extend(crate::zig_rules::ZigSecurityRules::definitions());
         rules.extend(crate::csharp_rules::CSharpSecurityRules::definitions());
         rules.extend(crate::epic_novel_rules::EpicNovelRules::definitions());
+        rules.extend(crate::ai_agent_rules::AiAgentSecurityRules::definitions());
+        rules.extend(crate::authz_matrix::AuthzMatrixAnalyzer::definitions());
         rules
     }
     /// Détecte les types de fichiers ciblés en fonction du type de CWE / rule_id
@@ -1394,6 +1396,12 @@ impl SecurityLinter {
             is_interface_or_types,
         ));
         violations.extend(crate::epic_novel_rules::EpicNovelRules::audit_file(
+            file_path,
+            content,
+            is_test_file,
+            is_interface_or_types,
+        ));
+        violations.extend(crate::ai_agent_rules::AiAgentSecurityRules::audit_file(
             file_path,
             content,
             is_test_file,

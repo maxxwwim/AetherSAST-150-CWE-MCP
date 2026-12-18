@@ -43,6 +43,24 @@ pub(crate) async fn handle_catalog_request(
                         "name": "AetherScope Multi-Agent Swarm & Chat",
                         "description": "État temps réel de tous les agents IA connectés (agent_id, nom, couleur, symbole inspecté, action) et derniers messages inter-agents.",
                         "mimeType": "application/json"
+                    },
+                    {
+                        "uri": "aether://chat/inbox",
+                        "name": "AetherScope Live Cockpit Chat Inbox",
+                        "description": "Flux temps réel des messages en attente depuis le Chat Cockpit (PENDING_AI_RESPONSE) et derniers échanges multi-agents (compatible resources/subscribe).",
+                        "mimeType": "application/json"
+                    },
+                    {
+                        "uri": "aether://sast/diff",
+                        "name": "AetherSAST Delta Diff (New & Resolved Findings)",
+                        "description": "Delta compact des vulnérabilités SAST/CWE apparues ou résolues depuis la dernière lecture MCP, avec extraits de code ±2 lignes et chaînes de taint (compatible resources/subscribe).",
+                        "mimeType": "application/json"
+                    },
+                    {
+                        "uri": "aether://security/authz-matrix",
+                        "name": "AetherSAST Route x AuthZ Matrix (Orphan Routes & IDOR Hunter)",
+                        "description": "Matrice complète des endpoints HTTP/API du projet, gardes d'autorisation par groupe de routes et détection statistique des routes orphelines non protégées (CWE-862 / CWE-306).",
+                        "mimeType": "application/json"
                     }
                 ]
             })),
@@ -83,14 +101,14 @@ pub(crate) async fn handle_catalog_request(
                 }
 
                 "aether://audit/live" => {
-                    let audit_path = Path::new(default_path).join(".aether").join("LIVE_AUDIT.md");
+                    let active_root = super::resolve_effective_project_root(server_port, None, default_path).await;
+                    let audit_path = active_root.join(".aether").join("LIVE_AUDIT.md");
                     let raw_text = if audit_path.exists() {
                         std::fs::read_to_string(&audit_path).unwrap_or_else(|e| format!("Erreur lecture LIVE_AUDIT.md: {}", e))
                     } else {
-                        let p_buf = PathBuf::from(default_path);
                         let scanner = ast_scanner::ProjectScanner::default();
-                        let g = scanner.scan_project(&p_buf);
-                        format_ast_summary(&g, &p_buf)
+                        let g = scanner.scan_project(&active_root);
+                        format_ast_summary(&g, &active_root)
                     };
                     let text = security_linter::SecretMasker::mask_text(&raw_text);
                     Some(JsonRpcResponse {
@@ -110,9 +128,10 @@ pub(crate) async fn handle_catalog_request(
                 }
 
                 "aether://contracts/manifest" => {
-                    let manifest_path = Path::new(default_path).join("aether.manifest.json");
-                    let dot_manifest_path = Path::new(default_path).join(".aether").join("manifest.json");
-                    let lock_path = Path::new(default_path).join("aether.lock.toml");
+                    let active_root = super::resolve_effective_project_root(server_port, None, default_path).await;
+                    let manifest_path = active_root.join("aether.manifest.json");
+                    let dot_manifest_path = active_root.join(".aether").join("manifest.json");
+                    let lock_path = active_root.join("aether.lock.toml");
                     let (raw_text, mime_type) = if manifest_path.exists() {
                         (std::fs::read_to_string(&manifest_path).unwrap_or_default(), "application/json")
                     } else if dot_manifest_path.exists() {
@@ -122,7 +141,7 @@ pub(crate) async fn handle_catalog_request(
                     } else {
                         (
                             json!({
-                                "project": default_path,
+                                "project": active_root.to_string_lossy(),
                                 "status": "unlocked",
                                 "info": "Aucun fichier aether.manifest.json ou aether.lock.toml détecté à la racine."
                             }).to_string(),
@@ -147,8 +166,8 @@ pub(crate) async fn handle_catalog_request(
                 }
 
                 "aether://tasks/active" => {
-                    let p_buf = PathBuf::from(default_path);
-                    let raw_tasks = ai_file_bridge::TaskManager::list_tasks(&p_buf);
+                    let active_root = super::resolve_effective_project_root(server_port, None, default_path).await;
+                    let raw_tasks = ai_file_bridge::TaskManager::list_tasks(&active_root);
                     let active_tasks: Vec<_> = raw_tasks.into_iter().filter(|t| t.status != ai_file_bridge::TaskStatus::Done && t.status != ai_file_bridge::TaskStatus::Cancelled).collect();
                     let raw_text = serde_json::to_string_pretty(&active_tasks).unwrap_or_else(|_| "[]".to_string());
                     let text = security_linter::SecretMasker::mask_text(&raw_text);
@@ -190,6 +209,120 @@ pub(crate) async fn handle_catalog_request(
                             "contents": [
                                 {
                                     "uri": "aether://agents/swarm",
+                                    "mimeType": "application/json",
+                                    "text": text
+                                }
+                            ]
+                        })),
+                        error: None,
+                    })
+                }
+
+                "aether://chat/inbox" => {
+                    let active_root = super::resolve_effective_project_root(server_port, None, default_path).await;
+                    let chat_opt = if server_port > 0 {
+                        send_http_request(server_port, "GET", "/api/ai/chat", None).await.ok()
+                    } else {
+                        None
+                    };
+                    let inbox_md = std::fs::read_to_string(active_root.join(".aether").join("CHAT_INBOX.md")).ok();
+                    let messages: Vec<Value> = chat_opt
+                        .as_ref()
+                        .and_then(|v| v.get("messages").and_then(|m| m.as_array()))
+                        .map(|arr| arr.iter().rev().take(15).cloned().collect::<Vec<_>>().into_iter().rev().collect())
+                        .unwrap_or_default();
+                    let pending_from_chat = chat_opt
+                        .as_ref()
+                        .and_then(|v| v.get("agent_status").and_then(|s| s.as_str()))
+                        .map(|s| s == "thinking")
+                        .unwrap_or(false);
+                    let pending_from_md = inbox_md
+                        .as_deref()
+                        .map(|c| c.contains("PENDING_AI_RESPONSE"))
+                        .unwrap_or(false);
+                    let unread_user_messages: Vec<Value> = messages
+                        .iter()
+                        .rev()
+                        .take_while(|m| m.get("sender").and_then(|s| s.as_str()) == Some("user"))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    let raw_text = serde_json::to_string_pretty(&json!({
+                        "project_path": active_root.to_string_lossy(),
+                        "pending_user_response": pending_from_chat || pending_from_md,
+                        "agent_status": chat_opt.as_ref().and_then(|v| v.get("agent_status")).cloned().unwrap_or_else(|| json!("ready")),
+                        "unread_user_messages": unread_user_messages,
+                        "recent_messages": messages,
+                        "inbox_markdown": inbox_md
+                    })).unwrap_or_else(|_| "{}".to_string());
+                    let text = security_linter::SecretMasker::mask_text(&raw_text);
+                    Some(JsonRpcResponse {
+                        jsonrpc: "2.0".to_string(),
+                        id,
+                        result: Some(json!({
+                            "contents": [
+                                {
+                                    "uri": "aether://chat/inbox",
+                                    "mimeType": "application/json",
+                                    "text": text
+                                }
+                            ]
+                        })),
+                        error: None,
+                    })
+                }
+
+                "aether://sast/diff" => {
+                    let active_root = super::resolve_effective_project_root(server_port, None, default_path).await;
+                    let active_str = active_root.to_string_lossy().to_string();
+                    let g = super::fetch_or_scan_project_graph(server_port, &active_str, default_path).await;
+                    let diff_val = super::mcp_sast_dialogue::compute_sast_diff_payload(&active_root, &g);
+                    let raw_text = serde_json::to_string_pretty(&diff_val).unwrap_or_else(|_| "{}".to_string());
+                    let text = security_linter::SecretMasker::mask_text(&raw_text);
+                    Some(JsonRpcResponse {
+                        jsonrpc: "2.0".to_string(),
+                        id,
+                        result: Some(json!({
+                            "contents": [
+                                {
+                                    "uri": "aether://sast/diff",
+                                    "mimeType": "application/json",
+                                    "text": text
+                                }
+                            ]
+                        })),
+                        error: None,
+                    })
+                }
+
+                "aether://security/authz-matrix" => {
+                    let active_root = super::resolve_effective_project_root(server_port, None, default_path).await;
+                    let active_str = active_root.to_string_lossy().to_string();
+                    let g = super::fetch_or_scan_project_graph(server_port, &active_str, default_path).await;
+                    let matrix_val = match g.authz_matrix {
+                        Some(ref report) => serde_json::to_value(report).unwrap_or_else(|_| json!({})),
+                        None => json!({
+                            "total_routes": 0,
+                            "protected_routes": 0,
+                            "unprotected_routes": 0,
+                            "public_exempt_routes": 0,
+                            "orphan_outliers": 0,
+                            "groups": [],
+                            "routes": [],
+                            "info": "Aucune route HTTP/API détectée dans le projet actif."
+                        }),
+                    };
+                    let raw_text = serde_json::to_string_pretty(&matrix_val).unwrap_or_else(|_| "{}".to_string());
+                    let text = security_linter::SecretMasker::mask_text(&raw_text);
+                    Some(JsonRpcResponse {
+                        jsonrpc: "2.0".to_string(),
+                        id,
+                        result: Some(json!({
+                            "contents": [
+                                {
+                                    "uri": "aether://security/authz-matrix",
                                     "mimeType": "application/json",
                                     "text": text
                                 }
@@ -511,7 +644,7 @@ pub(crate) async fn handle_catalog_request(
                             "properties": {
                                 "path": {
                                     "type": "string",
-                                    "description": "Chemin optionnel du projet à analyser ou basculer (par défaut le projet actif)",
+                                    "description": "Chemin optionnel à inspecter en lecture seule (par défaut le projet actif dans AetherScope). Ne bascule jamais le dossier du Cockpit : utilisez 'aetherscope_load_project' pour changer de projet.",
                                     "examples": [".", "crates/desktop-shell", "crates/core-graph"]
                                 },
                                 "rescan": {
@@ -700,6 +833,11 @@ pub(crate) async fn handle_catalog_request(
                                 "scope_rationale": {
                                     "type": "string",
                                     "description": "Justification de l'IA sur le choix du périmètre In-Scope / Out-of-Scope"
+                                },
+                                "output_format": {
+                                    "type": "string",
+                                    "enum": ["markdown", "json"],
+                                    "description": "Format de sortie texte : 'markdown' (défaut, inclut extraits ±2 lignes et taint) ou 'json' compact (low-token). structuredContent est toujours fourni."
                                 }
                             },
                             "required": [],
@@ -887,6 +1025,20 @@ pub(crate) async fn handle_catalog_request(
                                     "type": "string",
                                     "description": "Optionnel : Chemin racine du projet"
                                 },
+                                "draft_contents": {
+                                    "type": "object",
+                                    "additionalProperties": { "type": "string" },
+                                    "description": "Optionnel (Dry-Run en mémoire) : dictionnaire { chemin_relatif: contenu_complet_proposé } pour valider un patch par le pare-feu SAST/EARS avant même d'écrire sur disque."
+                                },
+                                "dry_run": {
+                                    "type": "boolean",
+                                    "description": "Si true (ou si draft_contents est fourni), exécute le pare-feu en mémoire sans modifier de tâche ni poster dans le chat."
+                                },
+                                "output_format": {
+                                    "type": "string",
+                                    "enum": ["markdown", "json"],
+                                    "description": "Format du texte retourné : 'markdown' (défaut avec extraits ±3 lignes) ou 'json' compact. structuredContent JSON est toujours inclus."
+                                },
                                 "agent_id": {
                                     "type": "string",
                                     "description": "Identifiant unique de l'agent IA validant le patch"
@@ -968,7 +1120,7 @@ pub(crate) async fn handle_catalog_request(
                     },
                     {
                         "name": "aetherscope_manage_plugins",
-                        "description": "[COMMANDE COMBINÉE] Gestion complète des plugins SAST/Taint YAML (DSL v2) dans .aether/plugins : 'list' (inventaire), 'test' (tests unitaires), 'scan' (audit fichier/dossier), 'upsert' (création/mise à jour certifiée d'une règle DSL v2 ou taint), 'toggle' (activer/désactiver un plugin), ou 'init_bundle' (déployer les 24 règles communautaires OWASP/CWE).",
+                        "description": "[COMMANDE COMBINÉE] Gestion complète des plugins SAST/Taint YAML (DSL v2) ET des plugins visuels WebGL 2 (.aether/plugins/visuals/) : 'list', 'test', 'scan', 'upsert', 'toggle', 'init_bundle' (SAST) + 'list_visuals', 'activate_visual', 'upsert_visual' (Plugins Visuels avec palette, shaders GLSL et node_rules par rôle/endpoint).",
                         "readOnlyHint": false,
                         "destructiveHint": false,
                         "idempotentHint": true,
@@ -978,8 +1130,16 @@ pub(crate) async fn handle_catalog_request(
                             "properties": {
                                 "action": {
                                     "type": "string",
-                                    "description": "Opération plugin : 'list', 'test', 'scan', 'upsert', 'toggle', ou 'init_bundle'",
-                                    "enum": ["list", "test", "scan", "upsert", "toggle", "init_bundle"]
+                                    "description": "Opération plugin : 'list', 'test', 'scan', 'upsert', 'toggle', 'init_bundle' (SAST) ou 'list_visuals', 'activate_visual', 'upsert_visual' (Plugins Visuels)",
+                                    "enum": ["list", "test", "scan", "upsert", "toggle", "init_bundle", "list_visuals", "activate_visual", "upsert_visual"]
+                                },
+                                "visual_id": {
+                                    "type": "string",
+                                    "description": "Identifiant slug du plugin visuel ex: 'web3hotel-endpoints' (pour action='activate_visual' ou 'upsert_visual')"
+                                },
+                                "visual_manifest": {
+                                    "type": "object",
+                                    "description": "Configuration complète du plugin visuel (name, description, palette, overlay, node_rules, backdrop_glsl, node_sdf_glsl, activate) pour action='upsert_visual'"
                                 },
                                 "target_path": {
                                     "type": "string",
@@ -1137,7 +1297,7 @@ pub(crate) async fn handle_catalog_request(
                     },
                     {
                         "name": "aetherscope_scan_project",
-                        "description": "Déclenche une réanalyse complète de l'architecture d'un projet pour rafraîchir l'arbre AST et le graphe 3D.",
+                        "description": "Déclenche une réanalyse complète de l'architecture du projet actif dans AetherScope (ou d'un chemin donné) pour rafraîchir l'arbre AST et le graphe 3D.",
                         "readOnlyHint": true,
                         "destructiveHint": false,
                         "idempotentHint": true,
@@ -1147,7 +1307,7 @@ pub(crate) async fn handle_catalog_request(
                             "properties": {
                                 "path": {
                                     "type": "string",
-                                    "description": "Chemin du projet à réanalyser",
+                                    "description": "Chemin optionnel du projet à réanalyser (omis ou '.' = réanalyse le projet actuellement chargé dans AetherScope sans changer de dossier)",
                                     "examples": [".", "../monorepo", "crates/desktop-shell"]
                                 }
                             },
@@ -1157,6 +1317,136 @@ pub(crate) async fn handle_catalog_request(
                         "annotations": {
                             "title": "Scan & Analyse Architecturale du Projet",
                             "readOnlyHint": true,
+                            "destructiveHint": false,
+                            "idempotentHint": true,
+                            "openWorldHint": false
+                        }
+                    },
+                    {
+                        "name": "aetherscope_load_project",
+                        "description": "Charge et ouvre un dossier projet dans le Cockpit 3D WebGL 2 d'AetherScope (Code AST, Obsidian Vault ou Mixte). Met à jour la racine surveillée par le FileWatcher, rafraîchit l'interface en direct via SSE, charge les paramètres du projet et synchronise la session MCP.",
+                        "readOnlyHint": false,
+                        "destructiveHint": false,
+                        "idempotentHint": true,
+                        "openWorldHint": false,
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "path": {
+                                    "type": "string",
+                                    "description": "Chemin absolu ou relatif du dossier projet à charger dans AetherScope (ex: 'C:/Users/1234/Desktop/Projets/mon-projet', '../monorepo').",
+                                    "examples": ["C:/Users/1234/Desktop/Projets/aether-engine", "../other-project"]
+                                },
+                                "exclusions": {
+                                    "type": "array",
+                                    "items": { "type": "string" },
+                                    "description": "Optionnel : dossiers ou motifs glob à exclure lors du scan AST (ex: ['vendor', 'dist', 'tests'])."
+                                },
+                                "view_mode": {
+                                    "type": "string",
+                                    "enum": ["code", "vault"],
+                                    "description": "Optionnel : mode de vision initial à activer si le projet est mixte ('code' ou 'vault')."
+                                },
+                                "agent_id": {
+                                    "type": "string",
+                                    "description": "Identifiant unique de l'agent IA chargeant le dossier"
+                                },
+                                "agent_name": {
+                                    "type": "string",
+                                    "description": "Nom affiché de l'agent IA dans le Cockpit"
+                                },
+                                "color": {
+                                    "type": "string",
+                                    "description": "Couleur hexadécimale de l'agent IA (ex: '#38bdf8')"
+                                }
+                            },
+                            "required": ["path"],
+                            "additionalProperties": false
+                        },
+                        "annotations": {
+                            "title": "Charger / Ouvrir un Dossier Projet dans AetherScope",
+                            "readOnlyHint": false,
+                            "destructiveHint": false,
+                            "idempotentHint": true,
+                            "openWorldHint": false
+                        }
+                    },
+                    {
+                        "name": "aetherscope_triage_finding",
+                        "description": "[DIALOGUE SAST ↔ IA 4-EN-1] Explique une faille CWE/SAST avec extrait de code ±4 lignes, chaîne Taint, exemple Before/After adapté à la stack et liste des sanitizers déjà présents dans le repo (action='explain'), OU enregistre une décision de triage tracée ('false_positive' avec option register_sanitizer dans .aether/plugins/, 'confirm', 'wont_fix', 'list').",
+                        "readOnlyHint": false,
+                        "destructiveHint": false,
+                        "idempotentHint": true,
+                        "openWorldHint": false,
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "action": {
+                                    "type": "string",
+                                    "enum": ["explain", "false_positive", "confirm", "wont_fix", "list"],
+                                    "description": "'explain' (défaut) : contexte complet + fix adapté à la stack + helpers sanitizers du repo ; 'false_positive' / 'confirm' / 'wont_fix' : enregistrer un triage dans .aether/sast_triage.json ; 'list' : lister les triages."
+                                },
+                                "cwe_id": {
+                                    "type": "string",
+                                    "description": "Identifiant CWE (ex: 'CWE-89', 'CWE-79', 'CWE-22', 'CWE-78')"
+                                },
+                                "rule_id": {
+                                    "type": "string",
+                                    "description": "Identifiant de règle SAST (ex: 'AETHER-PATH-008', 'RULE_FORBIDDEN_IMPORT')"
+                                },
+                                "file_path": {
+                                    "type": "string",
+                                    "description": "Chemin relatif du fichier concerné par l'alerte"
+                                },
+                                "line_number": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "description": "Numéro de ligne de l'alerte"
+                                },
+                                "justification": {
+                                    "type": "string",
+                                    "description": "Justification technique (requise pour 'false_positive' ou 'wont_fix')"
+                                },
+                                "sanitizer_symbol": {
+                                    "type": "string",
+                                    "description": "Nom du helper/guard existant qui neutralise la faille (ex: 'PathGuard::resolve_write_target')"
+                                },
+                                "register_sanitizer": {
+                                    "type": "boolean",
+                                    "description": "Si true avec action='false_positive' et sanitizer_pattern, enregistre aussi un sanitizer déclaratif dans .aether/plugins/ai-triage-sanitizers/plugin.yaml"
+                                },
+                                "sanitizer_pattern": {
+                                    "type": "string",
+                                    "description": "Motif regex/identifiant du sanitizer à enregistrer dans .aether/plugins/ai-triage-sanitizers/plugin.yaml"
+                                },
+                                "output_format": {
+                                    "type": "string",
+                                    "enum": ["markdown", "json"],
+                                    "description": "Format de sortie texte : 'markdown' (défaut) ou 'json' compact"
+                                },
+                                "path": {
+                                    "type": "string",
+                                    "description": "Chemin optionnel du projet cible"
+                                },
+                                "agent_id": {
+                                    "type": "string",
+                                    "description": "Identifiant unique de l'agent IA"
+                                },
+                                "agent_name": {
+                                    "type": "string",
+                                    "description": "Nom affiché de l'agent IA"
+                                },
+                                "color": {
+                                    "type": "string",
+                                    "description": "Couleur hexadécimale de l'agent IA"
+                                }
+                            },
+                            "required": [],
+                            "additionalProperties": false
+                        },
+                        "annotations": {
+                            "title": "Dialogue SAST ↔ IA (Explain Stack-Aware + Triage Faux-Positifs)",
+                            "readOnlyHint": false,
                             "destructiveHint": false,
                             "idempotentHint": true,
                             "openWorldHint": false
@@ -1325,6 +1615,23 @@ pub(crate) fn format_graph_summary(val: &Value, status_opt: Option<&Value>) -> S
         );
     }
 
+    let authz_section = if let Some(m) = val.get("authz_matrix") {
+        let total = m.get("total_routes").and_then(|v| v.as_u64()).unwrap_or(0);
+        let protected = m.get("protected_routes").and_then(|v| v.as_u64()).unwrap_or(0);
+        let public = m.get("public_exempt_routes").and_then(|v| v.as_u64()).unwrap_or(0);
+        let outliers = m.get("orphan_outliers").and_then(|v| v.as_u64()).unwrap_or(0);
+        if total > 0 {
+            format!(
+                "• Matrice AuthZ (Routes HTTP) : {} routes ({} protégées, {} publiques, {} orpheline(s) critique(s)) — `aether://security/authz-matrix`\n",
+                total, protected, public, outliers
+            )
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+
     format!(
         "🪐 Résumé Architectural & Connaissances AetherScope V2 :\n\
          • Projet Actif : `{}`\n\
@@ -1336,6 +1643,7 @@ pub(crate) fn format_graph_summary(val: &Value, status_opt: Option<&Value>) -> S
          • Total Relations (Arêtes) : {}\n\
          • Modules / Dossiers ({} au total) :\n{}\
          • Statut Sécurité & Règles :\n{}\n\
+         {}\
          • Visualiseur WebGL 2 disponible sur http://127.0.0.1:3030",
         project_name,
         project_type_str,
@@ -1347,6 +1655,7 @@ pub(crate) fn format_graph_summary(val: &Value, status_opt: Option<&Value>) -> S
         folders.len(),
         folders_str,
         violations_str,
+        authz_section,
         supp = supported_views_str
     )
 }
@@ -1391,6 +1700,15 @@ pub(crate) fn format_ast_summary(g: &core_graph::graph::AetherGraph, project_roo
         format!("⚠️ {} Violation(s) de sécurité / CVE détectée(s) :\n{}{}", total_v, display_v.join("\n"), more_msg)
     };
 
+    let authz_line = if let Some(ref m) = g.authz_matrix {
+        format!(
+            "\n• Matrice AuthZ (Routes HTTP) : {} routes ({} protégées, {} publiques, {} orpheline(s) critique(s)) — détails via `aether://security/authz-matrix`",
+            m.total_routes, m.protected_routes, m.public_exempt_routes, m.orphan_outliers
+        )
+    } else {
+        String::new()
+    };
+
     format!(
         "🪐 Résumé Architectural AetherScope V2 (Mode Autonome AST) :\n\
          • Projet Actif : `{}`\n\
@@ -1398,9 +1716,9 @@ pub(crate) fn format_ast_summary(g: &core_graph::graph::AetherGraph, project_roo
          • Total Nœuds (Bulles) : {}\n\
          • Total Relations (Arêtes) : {}\n\
          • Modules / Dossiers ({} au total) :\n{}\
-         • Statut Sécurité & Règles :\n{}\n\
+         • Statut Sécurité & Règles :\n{}{}\n\
          • Note : Lancez `aether-engine` pour activer la vue WebGL 2 interactive en direct.",
-        g.project_name, project_root.display(), total_nodes, total_edges, folders.len(), folders_str, violations_str
+        g.project_name, project_root.display(), total_nodes, total_edges, folders.len(), folders_str, violations_str, authz_line
     )
 }
 

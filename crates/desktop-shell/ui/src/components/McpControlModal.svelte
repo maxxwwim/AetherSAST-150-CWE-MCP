@@ -98,11 +98,13 @@
     { name: 'aetherscope_get_active_target', desc: 'Caméra 3D + Contrat EARS + Trace MVC entrante/sortante' },
     { name: 'aetherscope_search_symbols', desc: 'Recherche sémantique AST + filtre CWE/couche' },
     { name: 'aetherscope_manage_tasks', desc: 'Créer, suivre et clôturer les tâches avec Mini-README' },
-    { name: 'aetherscope_verify_patch', desc: 'Pare-Feu architectural <50ms + Tâche + Chat (4-en-1)' },
+    { name: 'aetherscope_verify_patch', desc: 'Pare-Feu <50ms (Dry-Run mémoire + extraits ±3 + JSON) + Tâche & Chat' },
     { name: 'aetherscope_chat', desc: 'Lire/écrire dans le Chat Copilot & diriger la caméra' },
     { name: 'aetherscope_manage_plugins', desc: 'Lister, tester et déployer des règles SAST YAML custom' },
     { name: 'aetherscope_teleport_camera', desc: 'Téléporter la caméra 3D et le faisceau agent sur un nœud' },
-    { name: 'aetherscope_scan_project', desc: 'Re-scanner le workspace à chaud' },
+    { name: 'aetherscope_scan_project', desc: 'Re-scanner le projet actif à chaud' },
+    { name: 'aetherscope_load_project', desc: 'Charger / ouvrir un nouveau dossier projet dans AetherScope' },
+    { name: 'aetherscope_triage_finding', desc: 'Dialogue SAST ↔ IA : Explain stack-aware, sanitizers du repo & triage faux-positifs' },
     { name: 'aetherscope_switch_view_mode', desc: 'Basculer entre Galaxie Code Source et Vault Obsidian' },
   ];
 
@@ -308,10 +310,10 @@
           <pre class="p-3 rounded-xl bg-black/75 border border-white/10 text-[11px] font-mono text-sky-100 overflow-x-auto leading-relaxed select-text">{configSnippet}</pre>
         </div>
 
-        <!-- 10 Unified MCP Tools Directory -->
+        <!-- 12 Unified MCP Tools Directory -->
         <div class="space-y-2">
           <div class="text-[11px] font-bold uppercase tracking-wider text-slate-300">
-            Protocole Unifié — 10 Outils MCP AetherScope V2
+            Protocole Unifié — 12 Outils MCP AetherScope V2 (SAST ↔ IA)
           </div>
           <div class="grid grid-cols-1 md:grid-cols-2 gap-1.5">
             {#each MCP_TOOLS as tool}

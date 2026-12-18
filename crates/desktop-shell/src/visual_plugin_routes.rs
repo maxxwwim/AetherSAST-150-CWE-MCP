@@ -64,6 +64,39 @@ pub struct VisualShaderConfig {
     pub uniforms: HashMap<String, f32>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct VisualNodeMatcher {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub access_level: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub symbol_type: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stereotype: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layer: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_path_contains: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub name_contains: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct VisualNodeRule {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
+    pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f32>,
+    #[serde(default = "default_true")]
+    pub always_visible: bool,
+    #[serde(default, rename = "match")]
+    pub matcher: VisualNodeMatcher,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VisualPluginManifest {
     #[serde(default = "default_schema_version")]
@@ -84,6 +117,8 @@ pub struct VisualPluginManifest {
     pub overlay: VisualOverlayConfig,
     #[serde(default)]
     pub shaders: VisualShaderConfig,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_rules: Vec<VisualNodeRule>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -102,6 +137,8 @@ pub struct VisualPluginResolved {
     pub uniforms: HashMap<String, f32>,
     pub backdrop_glsl: Option<String>,
     pub node_sdf_glsl: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_rules: Vec<VisualNodeRule>,
     pub validation_warnings: Vec<String>,
 }
 
@@ -144,6 +181,8 @@ pub struct UpsertVisualPluginRequest {
     pub backdrop_glsl: Option<String>,
     #[serde(default)]
     pub node_sdf_glsl: Option<String>,
+    #[serde(default)]
+    pub node_rules: Vec<VisualNodeRule>,
     #[serde(default)]
     pub activate: bool,
 }
@@ -416,6 +455,7 @@ pub fn build_visual_plugins_inventory(
                     uniforms: manifest.shaders.uniforms,
                     backdrop_glsl,
                     node_sdf_glsl,
+                    node_rules: manifest.node_rules,
                     validation_warnings: warnings,
                 });
             }
@@ -595,6 +635,7 @@ pub async fn upsert_visual_plugin_handler(
             node_sdf: node_src.map(|_| "node_sdf.glsl".to_string()),
             uniforms: req.uniforms,
         },
+        node_rules: req.node_rules,
     };
 
     let yaml_str = serde_yaml::to_string(&manifest).map_err(|e| {
@@ -754,6 +795,7 @@ mod tests {
                 node_sdf_glsl: Some(
                     "void aetherNodeSurface(in NodeCtx ctx, out vec3 rgb, out float alpha) { rgb = ctx.color.rgb; alpha = 1.0 - smoothstep(0.5, 0.9, ctx.r); }".to_string(),
                 ),
+                node_rules: vec![],
                 activate: true,
             }),
         )
@@ -777,6 +819,7 @@ mod tests {
                 uniforms: Default::default(),
                 backdrop_glsl: None,
                 node_sdf_glsl: None,
+                node_rules: vec![],
                 activate: false,
             }),
         )

@@ -198,11 +198,15 @@ class AetherApiClient {
     return res.json();
   }
 
-  async analyzeProject(path: string, exclusions: string[] = []): Promise<AetherGraph> {
+  async analyzeProject(path: string, exclusions?: string[]): Promise<AetherGraph> {
+    const body: Record<string, unknown> = { path };
+    if (Array.isArray(exclusions)) {
+      body.exclusions = exclusions;
+    }
     const res = await fetch(`${this.baseUrl}/api/analyze`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path, exclusions }),
+      body: JSON.stringify(body),
     });
     const data = await res.json().catch(() => null);
     if (!res.ok || data?.status === 'error') {

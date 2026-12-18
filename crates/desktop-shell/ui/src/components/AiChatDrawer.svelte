@@ -741,7 +741,7 @@
             <div class="grid grid-cols-2 gap-1.5 text-[10.5px]">
               <div class="p-2 rounded-lg bg-black/35 border border-sky-500/25">
                 <div class="font-bold text-sky-300">🪐 Antigravity MCP</div>
-                <div class="text-slate-400 text-[10px]">10 outils • multi-agent_id</div>
+                <div class="text-slate-400 text-[10px]">12 outils • SAST ↔ IA • push</div>
               </div>
               <div class="p-2 rounded-lg bg-black/35 border border-purple-500/25">
                 <div class="font-bold text-purple-300">⚡ FileWatcher Live</div>

@@ -11,7 +11,7 @@
 
 # 🪐 AetherScope V2 (`aether-engine` v2.7.0)
 
-### **Cockpit Spatial WebGL 2 & IDE Intégré • Linter SAST (222 Règles Natives + 24 Semgrep = 246) • Cache AST BLAKE3 (5.6x) • Ultra Path Guard & SecretGuard • Gouvernance BLAKE3 • Serveur MCP Natif (<15ms)**
+### **Cockpit Spatial WebGL 2 & IDE Intégré • Linter SAST (234 Règles Natives + 24 Semgrep = 258) • Pack OWASP LLM/MCP (`AETHER-AI-*`) & Matrice AuthZ (`CWE-862`) • Cache AST BLAKE3 (5.6x) • Serveur MCP Natif (<15ms)**
 
 [![Live Demo](https://img.shields.io/badge/Live_Demo-WebGL_2_Cockpit_Online-06b6d4?style=for-the-badge&logo=googlechrome)](https://maxxwwim.github.io/AetherSAST-150-CWE-MCP/)
 [![Release](https://img.shields.io/badge/Release-v2.7.0_MCP_220x_Turbo_%26_120_FPS_WebGL-f97316?style=for-the-badge&logo=github)](https://github.com/maxxwwim/AetherSAST-150-CWE-MCP/releases)
@@ -19,8 +19,8 @@
 [![WebGL 2](https://img.shields.io/badge/WebGL_2-120_FPS_Instanced_SDF-38bdf8?style=for-the-badge&logo=webgl)](https://www.khronos.org/webgl/)
 [![MCP Server](https://img.shields.io/badge/MCP-JSON--RPC_2.0_Stdio-a855f7?style=for-the-badge)](https://modelcontextprotocol.io/)
 [![M8ven Score](https://m8ven.ai/badge/mcp/maxxwwim-aetherscope-sast-150-cwe-blake3-serveur-mcp-visualiseur-de-co-j4mhm7)](https://m8ven.ai/mcp/maxxwwim-aetherscope-sast-150-cwe-blake3-serveur-mcp-visualiseur-de-co-j4mhm7?s=readme)
-[![SAST Linter](https://img.shields.io/badge/SAST_%26_Bug_Bounty-222_Natives_%2B_24_Semgrep-ef4444?style=for-the-badge&logo=securityscorecard)](./CWE_CATALOG.md)
-[![Catalogue CWE](https://img.shields.io/badge/Catalogue_Règles-246_Règles_Officielles-fbbf24?style=for-the-badge&logo=target)](./CWE_CATALOG.md)
+[![SAST Linter](https://img.shields.io/badge/SAST_%26_Bug_Bounty-234_Natives_%2B_24_Semgrep-ef4444?style=for-the-badge&logo=securityscorecard)](./CWE_CATALOG.md)
+[![Catalogue CWE](https://img.shields.io/badge/Catalogue_Règles-258_Règles_Officielles-fbbf24?style=for-the-badge&logo=target)](./CWE_CATALOG.md)
 [![BLAKE3](https://img.shields.io/badge/Contracts-BLAKE3_%2B_EARS_Sealed-10b981?style=for-the-badge)](#🔒-gouvernance-spec-driven-contrats-ears--sceau-blake3)
 [![License: Non-Commercial](https://img.shields.io/badge/License-Non--Commercial-ef4444?style=for-the-badge)](#📄-licence)
 
@@ -69,6 +69,8 @@
 
 ## 🚀 Nouveautés V2.5.1+ — Isolation Secrets (`SecretGuard`), IDE Plein Écran Multi-Onglets, Cache AST BLAKE3 (`5.6x`) & `--plugins`
 
+- **Pack `AETHER-AI-*` (10 règles OWASP LLM / MCP) & Taint SSA IA :** Détection native des injections de prompt (`OWASP-LLM01` + `SourceKind::RagContext` / `SinkKind::LlmPrompt`), Excessive Agency (`OWASP-LLM06` + `SourceKind::LlmOutput`), MCP Tool Poisoning, backdoors dans `.cursorrules` / `CLAUDE.md` / `SKILL.md` / `mcp.json` (smuggling Unicode Tags inclus), SSRF RAG, RCE `torch.load` / `pickle` (`OWASP-LLM03`) et boucles agentiques non bornées (`OWASP-LLM10`).
+- **Matrice `Route × AuthZ` & Chasseur de Routes Orphelines (`AETHER-AUTHZ-*`, `aether://security/authz-matrix`) :** Analyse cross-fichiers multi-frameworks (Axum, Actix, Express/Fastify, FastAPI/Flask, Laravel/Symfony, ASP.NET) résolvant middlewares et corps de handlers pour isoler les routes orphelines (`CWE-862`) et mutations sensibles non protégées (`CWE-306`).
 - **Isolation Absolue des Secrets (`SecretGuard` & `SecretMasker`) :** Blocage automatique (`403 Forbidden` / `PROHIBITED_SECRET_FILE_MODIFICATION` CWE-538) des fichiers sensibles (`.env*`, clés `.pem`/`.key`, `id_rsa`, `service-account.json`), exclusion du graphe AST et caviardage `[REDACTED]` des jetons/clés API en mémoire.
 - **IDE Plein Écran Multi-Onglets Intégré (`IdeView`, `IdeEditor`, `IdeFileTree`, `IdeSymbolHierarchy`, `IdeDocSidebar`) :** Édition multi-onglets avec sauvegarde atomique (`/api/save_file`), ouverture automatique à la ligne du symbole au clic sur une bulle 3D, arbre de fichiers synchronisé avec les teintes cosmiques du graphe, splitters redimensionnables, mode Zen et tiroirs Doc/EARS intégrés.
 - **Cache AST Incrémental BLAKE3 (`5.6x speedup`) & Gestionnaire de Plugins DSL v2 (`PluginsModal` + `/api/plugins/*`) :** Mise en cache persistante indexée par empreinte BLAKE3, sélection CLI `--plugins` (packs/profils), DSL taint/window enrichi pour les plugins YAML, gestionnaire complet intégré dans le Cockpit (ON/OFF temps réel, bundle OWASP/CWE 24 règles, import Semgrep, créateur DSL v2 certifié par tests) et `/api/graph` allégé en encodage colonnaire. *(Spécification des plugins visuels WebGL : [`docs/WEBGL_VISUAL_PLUGINS_SPEC.md`](./docs/WEBGL_VISUAL_PLUGINS_SPEC.md)).*

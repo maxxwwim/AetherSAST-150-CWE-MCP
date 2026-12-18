@@ -1,7 +1,80 @@
 from typing import Dict, List, Optional
 import uuid
 import re
+from functools import wraps
+from flask import session, abort, request
 from .rcon_service import dispatch_order_commands
+
+# ========================================================
+# ADMIN AUTH — Blocage côté serveur (SRV-SIDE ONLY)
+# ========================================================
+ADMIN_CREDENTIALS = {
+    "admin": "AetherCraft2026!",   # TODO: externaliser dans une variable d'environnement
+}
+
+VALID_CATEGORIES = {"items", "pets", "grades", "keys", "furniture", "mobilier"}
+
+def is_admin() -> bool:
+    """Vérifie si la session courante est authentifiée admin."""
+    return session.get("is_admin", False) is True
+
+def require_admin(f):
+    """Décorateur Flask : bloque la requête avec HTTP 403 si non-admin."""
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if not is_admin():
+            abort(403, description="Accès refusé : droits administrateur requis.")
+        return f(*args, **kwargs)
+    return decorated
+
+def admin_login(username: str, password: str) -> bool:
+    """Authentifie un administrateur. Retourne True si les identifiants sont valides."""
+    expected_pw = ADMIN_CREDENTIALS.get(username)
+    if expected_pw and expected_pw == password:
+        session["is_admin"] = True
+        session["admin_user"] = username
+        return True
+    return False
+
+def admin_logout():
+    """Déconnecte l'administrateur de la session."""
+    session.pop("is_admin", None)
+    session.pop("admin_user", None)
+
+
+def update_store_item(item_id: str, name: Optional[str] = None,
+                      price: Optional[float] = None,
+                      category: Optional[str] = None) -> Optional[Dict]:
+    """
+    Met à jour le nom, le prix et/ou la catégorie d'un item du catalogue.
+    Validation serveur stricte : prix >= 0, catégorie dans la whitelist.
+    Retourne l'item mis à jour ou None si introuvable.
+    """
+    item = get_item_by_id(item_id)
+    if not item:
+        return None
+
+    if name is not None:
+        clean_name = name.strip()
+        if len(clean_name) < 1 or len(clean_name) > 120:
+            raise ValueError("Le nom doit contenir entre 1 et 120 caractères.")
+        item["name"] = clean_name
+
+    if price is not None:
+        try:
+            price_val = float(price)
+        except (TypeError, ValueError):
+            raise ValueError("Le prix doit être un nombre valide.")
+        if price_val < 0 or price_val > 9999.99:
+            raise ValueError("Le prix doit être compris entre 0 et 9999.99 €.")
+        item["price"] = round(price_val, 2)
+
+    if category is not None:
+        if category not in VALID_CATEGORIES:
+            raise ValueError(f"Catégorie invalide. Valeurs autorisées : {', '.join(sorted(VALID_CATEGORIES))}")
+        item["category"] = category
+
+    return item
 
 STORE_ITEMS = [
     # ========================================================
@@ -322,6 +395,53 @@ STORE_ITEMS = [
             "give {username} enchanted_golden_apple 32",
             """title {username} actionbar {"text":"⚡ Grade Titan & Sanctuaire Invulnérable activés !","color":"gold"}"""
         ]
+    },
+
+    # ========================================================
+    # 5. MOBILIER & DÉCORATIONS D'INTÉRIEUR (EXCLUSIF)
+    # ========================================================
+    {
+        "id": "furniture_celestial_throne",
+        "category": "furniture",
+        "name": "Trône Céleste Impérial",
+        "badge": "MOBILIER ROYAL",
+        "badge_color": "amber",
+        "price": 8.99,
+        "currency": "EUR",
+        "icon": "🪑",
+        "popular": True,
+        "description": "Siège cérémoniel orné d'or et d'améthyste, réservé aux souverains de l'Aether.",
+        "petit_plus": "👑 Effet passif de Régénération II lorsque vous vous asseyez sur le trône + Particules dorées.",
+        "perks": [
+            "🪑 Bloc interactif et esthétique avec assise intégrée",
+            "✨ Particules sacrées d'étoiles dorées permanentes",
+            "🛡️ Bloc incassable protégé contre les explosions et griefs"
+        ],
+        "commands": [
+            """give {username} end_portal_frame[custom_name='{"text":"✦ Trône Céleste Impérial ✦","color":"gold","bold":true,"italic":false}',lore=['{"text":"Mobilier de prestige AetherCraft","color":"dark_purple"}','{"text":"✨ Restaure la vitalité lorsque assis","color":"yellow"}']] 1""",
+            """title {username} actionbar {"text":"🪑 Trône Céleste Impérial livré dans votre inventaire !","color":"gold"}"""
+        ]
+    },
+    {
+        "id": "furniture_mystic_shelf",
+        "category": "furniture",
+        "name": "Bibliothèque Runique de l'Archimage",
+        "badge": "MOBILIER MAGIQUE",
+        "badge_color": "purple",
+        "price": 5.49,
+        "currency": "EUR",
+        "icon": "📚",
+        "description": "Rayonnage sculpté en bois stellaire renfermant des grimoires ancestraux.",
+        "petit_plus": "📖 Booste de +5 niveaux la table d'enchantement voisine sans nécessiter 15 bibliothèques ordinaires.",
+        "perks": [
+            "📚 Amplificateur de puissance d'enchantement (+5 par bibliothèque)",
+            "🔮 Aura de runes flottantes violettes et bleues",
+            "✨ Design exclusif 3D avec grimoires animés"
+        ],
+        "commands": [
+            """give {username} chiseled_bookshelf[custom_name='{"text":"✦ Bibliothèque Runique de l\'Archimage ✦","color":"light_purple","bold":true,"italic":false}',lore=['{"text":"Mobilier arcanique légendaire","color":"blue"}','{"text":"🔮 Amplifie les enchantements proches","color":"aqua"}']] 1""",
+            """title {username} actionbar {"text":"📚 Bibliothèque Runique reçue !","color":"light_purple"}"""
+        ]
     }
 ]
 
@@ -338,6 +458,8 @@ def get_store_items(category: Optional[str] = None) -> List[Dict]:
     """Retourne la liste des items filtrée par catégorie."""
     if not category or category == "all":
         return STORE_ITEMS
+    if category in ("furniture", "mobilier"):
+        return [item for item in STORE_ITEMS if item.get("category") in ("furniture", "mobilier")]
     return [item for item in STORE_ITEMS if item.get("category") == category]
 
 def get_item_by_id(item_id: str) -> Optional[Dict]:

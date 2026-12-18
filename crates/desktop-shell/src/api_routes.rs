@@ -172,6 +172,7 @@ pub mod ui_payload {
                 edges: g.edges.clone(),
                 stats: g.stats.clone(),
                 dataflow_graph: None,
+                authz_matrix: g.authz_matrix.clone(),
             };
             return UiGraphPayload {
                 graph,
@@ -269,6 +270,7 @@ pub mod ui_payload {
             edges: Vec::new(),
             stats: g.stats.clone(),
             dataflow_graph: None,
+            authz_matrix: g.authz_matrix.clone(),
         };
 
         UiGraphPayload {
@@ -319,6 +321,7 @@ pub mod ui_payload {
             edges: g.edges.clone(),
             stats: g.stats.clone(),
             dataflow_graph: None,
+            authz_matrix: g.authz_matrix.clone(),
         };
         serde_json::to_vec(&slim).unwrap_or_default()
     }
@@ -906,11 +909,17 @@ pub struct GraphWatchEvent {
     pub fs_version: u64,
     pub changed_files: Vec<String>,
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_path: Option<String>,
 }
 
 pub struct AppState {
     pub graph: RwLock<AetherGraph>,
     pub project_root: RwLock<PathBuf>,
+    /// Monotonic counter incremented every time a project load/switch starts.
+    /// Prevents stale in-flight FileWatcher or concurrent /api/analyze scans from
+    /// overwriting a newly loaded project ("folder jumping" race condition).
+    pub project_epoch: std::sync::atomic::AtomicU64,
     pub telemetry: RwLock<Option<AiTelemetryEvent>>,
     pub active_agents: RwLock<std::collections::HashMap<String, AiTelemetryEvent>>,
     pub telemetry_history: RwLock<Vec<AiTelemetryEvent>>,
@@ -961,6 +970,7 @@ impl AppState {
         vault_graph: Option<AetherGraph>,
         detection_report: Option<ProjectDetectionReport>,
     ) -> Self {
+        let project_root = normalize_project_path(&project_root);
         let cached = load_ai_telemetry_cache(&project_root);
         let saved_settings = load_project_settings(&project_root);
         let custom_exclusions = saved_settings.as_ref().map(|s| s.exclusions.clone()).unwrap_or_default();
@@ -986,6 +996,7 @@ impl AppState {
         Self {
             graph: RwLock::new(graph),
             project_root: RwLock::new(project_root),
+            project_epoch: std::sync::atomic::AtomicU64::new(1),
             telemetry: RwLock::new(cached.telemetry),
             active_agents: RwLock::new(initial_agents),
             telemetry_history: RwLock::new(cached.history),
@@ -1020,6 +1031,20 @@ impl AppState {
     }
 
     pub fn notify_graph_change(&self, changed_files: Vec<String>, kind: &str) {
+        let project_path = self
+            .project_root
+            .try_read()
+            .ok()
+            .map(|p| clean_path_string(&p));
+        self.notify_graph_change_with_project(changed_files, kind, project_path);
+    }
+
+    pub fn notify_graph_change_with_project(
+        &self,
+        changed_files: Vec<String>,
+        kind: &str,
+        project_path: Option<String>,
+    ) {
         let v = self.graph_version.load(std::sync::atomic::Ordering::SeqCst);
         let vv = self.visual_plugins_version.load(std::sync::atomic::Ordering::SeqCst);
         let fv = self.fs_version.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
@@ -1029,6 +1054,7 @@ impl AppState {
             fs_version: fv,
             changed_files,
             kind: kind.to_string(),
+            project_path,
         });
     }
 
@@ -1271,6 +1297,7 @@ impl AppState {
             }
         };
 
+        let start_epoch = self.project_epoch.load(std::sync::atomic::Ordering::SeqCst);
         let target_graph = match norm_mode {
             "vault-notes" => {
                 let cached = self.vault_graph.read().await.clone();
@@ -1287,6 +1314,9 @@ impl AppState {
                         .map_err(|e| ViewModeError::GraphNotAvailable(format!("Erreur join scan vault: {}", e)))?
                         .map_err(|e| ViewModeError::GraphNotAvailable(format!("Scan vault échoué: {}", e)))?;
 
+                        if self.project_epoch.load(std::sync::atomic::Ordering::SeqCst) != start_epoch {
+                            return Ok(self.graph.read().await.clone());
+                        }
                         *self.vault_graph.write().await = Some(scanned.clone());
                         scanned
                     } else {
@@ -1314,6 +1344,9 @@ impl AppState {
                         .await
                         .map_err(|e| ViewModeError::GraphNotAvailable(format!("Erreur join scan code: {}", e)))?;
 
+                        if self.project_epoch.load(std::sync::atomic::Ordering::SeqCst) != start_epoch {
+                            return Ok(self.graph.read().await.clone());
+                        }
                         *self.code_graph.write().await = Some(scanned.clone());
                         scanned
                     } else if norm_mode == "ide" {
@@ -1328,6 +1361,10 @@ impl AppState {
             _ => unreachable!(),
         };
 
+        if self.project_epoch.load(std::sync::atomic::Ordering::SeqCst) != start_epoch {
+            return Ok(self.graph.read().await.clone());
+        }
+
         // Sequential non-nested lock updates
         {
             let mut active_mode_guard = self.active_view_mode.write().await;
@@ -1338,6 +1375,7 @@ impl AppState {
             *graph_guard = target_graph.clone();
         }
         *self.ui_graph_cache.write().await = None;
+        *self.mcp_graph_cache.write().await = None;
         self.graph_version.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.notify_graph_change(Vec::new(), "switch_view");
 
@@ -1477,6 +1515,13 @@ pub fn clean_path_string(p: &Path) -> String {
     } else {
         s
     }
+}
+
+/// Canonicalizes a project root path and strips any Windows verbatim `\\?\` prefix so
+/// equality comparisons across `AppState`, `FileWatcherBridge`, and MCP never spuriously diverge.
+pub fn normalize_project_path(p: &Path) -> PathBuf {
+    let canon = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    PathBuf::from(clean_path_string(&canon))
 }
 
 /// Traverses `project_root` recursively using `walkdir::WalkDir`, excluding hidden/ignored

@@ -62,8 +62,8 @@ async fn test_empirical_tools_list_all_10_tools_and_4_hints() {
     let result = resp.result.expect("result field must be present");
     let tools = result["tools"].as_array().expect("tools must be an array");
 
-        // Exactly 10 registered tools (curated high-impact suite)
-    assert_eq!(tools.len(), 10, "MCP server must expose exactly 10 registered tools");
+    // Exactly 12 registered tools (curated high-impact suite + aetherscope_load_project + aetherscope_triage_finding)
+    assert_eq!(tools.len(), 12, "MCP server must expose exactly 12 registered tools");
 
     // Expected tools and their hint truth table:
     // (name, readOnlyHint, destructiveHint, idempotentHint, openWorldHint)
@@ -78,6 +78,8 @@ async fn test_empirical_tools_list_all_10_tools_and_4_hints() {
         ("aetherscope_manage_plugins", false, false, true, false),
         ("aetherscope_teleport_camera", true, false, true, false),
         ("aetherscope_scan_project", true, false, true, false),
+        ("aetherscope_load_project", false, false, true, false),
+        ("aetherscope_triage_finding", false, false, true, false),
     ];
 
     for (name, expected_ro, expected_dest, expected_idemp, expected_ow) in expected_hints {

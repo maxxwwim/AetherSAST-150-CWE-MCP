@@ -213,6 +213,7 @@ impl ProjectScanner {
             "node_modules",
             "target",
             "dist",
+            "dist-admin",
             "build",
             "out",
             ".next",
@@ -324,6 +325,7 @@ impl ProjectScanner {
         ];
 
         let mut candidate_files = Vec::new();
+        let mut ai_instruction_files: Vec<std::path::PathBuf> = Vec::new();
         // Tous les fichiers non exclus (code ou non) : sert aux règles de contrat extensions / max fichiers
         let mut contract_scope_files: Vec<String> = Vec::new();
         for entry in WalkDir::new(root_path)
@@ -334,7 +336,12 @@ impl ProjectScanner {
                 }
                 let name = e.file_name().to_string_lossy();
                 let rel = e.path().strip_prefix(root_path).unwrap_or(e.path()).to_string_lossy();
-                !name.starts_with('.')
+                let is_allowed_ai_dot = if e.file_type().is_dir() {
+                    name.eq_ignore_ascii_case(".cursor")
+                } else {
+                    security_linter::AiAgentSecurityRules::is_ai_instruction_file(&rel)
+                };
+                (!name.starts_with('.') || is_allowed_ai_dot)
                     && !exclude_dirs.iter().any(|d| name.eq_ignore_ascii_case(d))
                     && !name.contains("WebView2")
                     && !name.contains(".tmp")
@@ -352,7 +359,12 @@ impl ProjectScanner {
             // [SÉCURITÉ V2 / SECRET GUARD] Jamais de secrets/.env/clés dans le graphe ni dans l'analyse
             if security_linter::SecretGuard::is_secret_path(&*rel) {
                 continue;
-            }            contract_scope_files.push(rel.replace('\\', "/"));
+            }
+            if security_linter::AiAgentSecurityRules::is_ai_instruction_file(&rel) {
+                ai_instruction_files.push(entry.path().to_path_buf());
+                continue;
+            }
+            contract_scope_files.push(rel.replace('\\', "/"));
             if let Ok(meta) = entry.metadata() {
                 if meta.len() > 1_500_000 {
                     continue;
@@ -540,16 +552,24 @@ impl ProjectScanner {
                     None => "none".to_string(),
                 };
                 let entry_key = ReadmeContract::compute_blake3_hex(&format!(
-                    "v2|{}|{}|{}|{}",
+                    "v4|{}|{}|{}|{}",
                     rel_path, file_hash, contract_sig, plugin_digest
                 ));
                 let cache_file_name = format!("{}.json", entry_key);
                 let cache_file_path = ast_cache_dir.join(&cache_file_name);
 
+                let need_raw_source = ext != "md"
+                    && (has_taint_rules
+                        || (run_builtin_sast
+                            && matches!(
+                                ext.as_str(),
+                                "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "php" | "cs"
+                            )));
+
                 if self.use_cache && cache_file_path.is_file() {
                     if let Ok(bytes) = fs::read(&cache_file_path) {
                         if let Ok(cached) = serde_json::from_slice::<CachedFileScan>(&bytes) {
-                            let taint_src = if has_taint_rules && ext != "md" {
+                            let taint_src = if need_raw_source {
                                 Some(content)
                             } else {
                                 None
@@ -605,7 +625,7 @@ impl ProjectScanner {
                     }
                 }
 
-                let taint_src = if has_taint_rules && ext != "md" {
+                let taint_src = if need_raw_source {
                     Some(content)
                 } else {
                     None
@@ -664,24 +684,90 @@ impl ProjectScanner {
             }
         }
 
-        // Run SSA Dataflow Taint Extraction while raw source strings are available, then drop immediately
-        if has_taint_rules && !taint_files.is_empty() {
-            let taint_refs: Vec<(&str, &str)> = taint_files
+        // Run SSA Dataflow Taint Extraction + Cross-file Route x AuthZ Matrix while raw source strings are available
+        if !taint_files.is_empty() {
+            let source_refs: Vec<(&str, &str)> = taint_files
                 .iter()
                 .map(|(p, c)| (p.as_str(), c.as_str()))
                 .collect();
-            let dfg = crate::taint_extractor::TaintExtractor::extract_multi_with_rules(
-                &taint_refs,
-                &taint_rules,
-            );
-            graph.dataflow_graph = Some(dfg);
+            if has_taint_rules {
+                let dfg = crate::taint_extractor::TaintExtractor::extract_multi_with_rules(
+                    &source_refs,
+                    &taint_rules,
+                );
+                graph.dataflow_graph = Some(dfg);
+            }
+            if run_builtin_sast {
+                let (authz_report, authz_violations) =
+                    security_linter::AuthzMatrixAnalyzer::analyze_project(&source_refs);
+                if authz_report.total_routes > 0 {
+                    graph.authz_matrix = Some(authz_report);
+                }
+                if !authz_violations.is_empty() {
+                    let mut by_file: HashMap<String, Vec<security_linter::linter::LinterViolation>> =
+                        HashMap::new();
+                    for v in authz_violations {
+                        by_file.entry(v.file_path.clone()).or_default().push(v);
+                    }
+                    for (rel_path, vs) in by_file {
+                        let folder = folder_from_rel_path(&rel_path);
+                        let c_folder = find_contract_for_file(&folder, &rel_path)
+                            .map(|c| c.folder_path.clone());
+                        parallel_violations.push((rel_path, c_folder, vs));
+                    }
+                }
+            }
         }
         drop(taint_files);
+
+        // Audit AI agent instruction & MCP manifest files (.cursorrules, CLAUDE.md, SKILL.md, mcp.json...)
+        if run_builtin_sast && !ai_instruction_files.is_empty() {
+            for ai_path in &ai_instruction_files {
+                if let Ok(raw_content) = fs::read_to_string(ai_path) {
+                    let rel_path = ai_path
+                        .strip_prefix(root_path)
+                        .unwrap_or(ai_path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let ai_vs = security_linter::AiAgentSecurityRules::audit_file(
+                        &rel_path,
+                        &raw_content,
+                        false,
+                        false,
+                    );
+                    if !ai_vs.is_empty() {
+                        let file_node_id = format!("file::{}", rel_path);
+                        if !graph.nodes.iter().any(|n| n.id == file_node_id) {
+                            let name = rel_path.rsplit('/').next().unwrap_or(&rel_path).to_string();
+                            let folder = folder_from_rel_path(&rel_path);
+                            let mut bubble = SymbolBubble::new(
+                                file_node_id,
+                                name,
+                                rel_path.clone(),
+                                1,
+                                SymbolKind::File,
+                                "config".to_string(),
+                                "config".to_string(),
+                            );
+                            bubble.is_file = true;
+                            bubble.folder = folder;
+                            bubble.stereotype = "«AI Config»".to_string();
+                            bubble.symbol_type = "file".to_string();
+                            graph.nodes.push(bubble);
+                        }
+                        parallel_violations.push((rel_path, None, ai_vs));
+                    }
+                }
+            }
+        }
 
         // Resolve AST edges (contains, imports, calls, renders, inherits, network, submits, documents)
         let resolved_edges = resolve_graph_edges(&mut graph.nodes, &all_raw_calls);
         drop(all_raw_calls);
         graph.edges.extend(resolved_edges);
+
+        // Cross-file enrichment for JS/TS Express & Socket.IO endpoints (mount prefixes, Zod inputs, controller outputs)
+        crate::lang::jsts::enrich_js_endpoints(root_path, &mut graph.nodes);
 
         // Enrich all nodes with their folder/file BLAKE3 hash, lock status, EARS count & max lines limit
         let mut tamper_edges: Vec<AffiliationEdge> = Vec::new();

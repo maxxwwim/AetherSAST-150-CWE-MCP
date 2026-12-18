@@ -15,7 +15,10 @@ import {
 import {
   resolveThemeColorsArray,
   resolveUniformParamsVec4,
+  matchVisualNodeRule,
+  hexToRgba,
   type VisualPluginPack,
+  type VisualNodeRule,
   type MembraneStyle,
   type EdgeStyle
 } from './visualPlugins';
@@ -123,6 +126,7 @@ export class AetherEngine {
   private edgeStyle: EdgeStyle = 'bezier';
   private edgePulseSpeed = 1.0;
   private membraneBreathAmp = 1.0;
+  private activeNodeRules: VisualNodeRule[] = [];
   private slowShaderMs = 0;
   private contextLostHandler: ((e: Event) => void) | null = null;
 
@@ -225,6 +229,8 @@ export class AetherEngine {
       typeof pack?.overlay?.membrane_breath_amp === 'number' && Number.isFinite(pack.overlay.membrane_breath_amp)
         ? Math.max(0.0, Math.min(2.5, pack.overlay.membrane_breath_amp))
         : 1.0;
+
+    this.activeNodeRules = !isDefault && Array.isArray(pack?.node_rules) ? pack.node_rules : [];
 
     this.refreshVisionColors(true);
     return { ok: true };
@@ -579,15 +585,29 @@ export class AetherEngine {
       const isSecurityAlert = alertKind === 'security';
       const isLinesAlert = alertKind === 'lines_exceeded';
 
+      const matchedRule =
+        this.activeNodeRules.length > 0 ? matchVisualNodeRule(n, this.activeNodeRules) : null;
+      const ruleKeepsVisible = Boolean(matchedRule && matchedRule.always_visible !== false);
+
       // --- LoD BUBBLE FILTERING & SMART COLLAPSE ---
-      if (lod === 1 && isFunction && !isSecurityAlert && !isFocus) {
+      if (lod === 1 && isFunction && !isSecurityAlert && !isFocus && !ruleKeepsVisible) {
         r = 0.0;
         alpha = 0.0;
-      } else if (lod === 2 && isFunction && !isSecurityAlert && !isFocus) {
+      } else if (lod === 2 && isFunction && !isSecurityAlert && !isFocus && !ruleKeepsVisible) {
         const cc = n.cyclomatic_complexity || 1;
         if (isHugeProject && cc < 5) {
           r = 0.0;
           alpha = 0.0;
+        }
+      }
+
+      if (matchedRule && mode === 'standard') {
+        const parsedRuleCol = hexToRgba(matchedRule.color, 1.0);
+        if (parsedRuleCol) {
+          col = parsedRuleCol;
+        }
+        if (typeof matchedRule.scale === 'number' && Number.isFinite(matchedRule.scale)) {
+          r *= Math.max(0.5, Math.min(2.5, matchedRule.scale));
         }
       }
 
@@ -1854,6 +1874,7 @@ export class AetherEngine {
       rel: string;
       isViolation: boolean;
       isIncoming: boolean;
+      edgeLabel?: string;
     }[] = [];
 
     const isHuge = edges.length > 3500 || this.state.graph.nodes.length > 2200;
@@ -1912,6 +1933,7 @@ export class AetherEngine {
           rel: isWarnEdge ? 'warns' : rel,
           isViolation: isViolEdge,
           isIncoming: e.target === focusId && e.source !== focusId,
+          edgeLabel: e.label || e.order_label || undefined,
         });
 
         if (this.isSmallFunctionCulled(s, activeId) && !functionStars.has(s.id)) {
@@ -2167,6 +2189,23 @@ export class AetherEngine {
         if (dist < 4) continue;
 
         const meta = this.getRelationVisual(fe.rel, fe.isViolation, fe.targetNode.layer === 'database', fe.isIncoming);
+        let strokeColor: string | CanvasGradient = meta.color;
+        let tipColor = meta.color;
+        let pillColor = meta.color;
+        if (this.activeNodeRules.length > 0 && !fe.isViolation) {
+          const srcRule = matchVisualNodeRule(fe.sourceNode, this.activeNodeRules);
+          const dstRule = matchVisualNodeRule(fe.targetNode, this.activeNodeRules);
+          if (srcRule || dstRule) {
+            const cStart = srcRule?.color || meta.color;
+            const cEnd = dstRule?.color || meta.color;
+            const grad = ctx.createLinearGradient(fe.p1.x, fe.p1.y, fe.p2.x, fe.p2.y);
+            grad.addColorStop(0, cStart);
+            grad.addColorStop(1, cEnd);
+            strokeColor = grad;
+            tipColor = cEnd;
+            pillColor = fe.isIncoming ? cStart : cEnd;
+          }
+        }
         const tangentX = fe.cx !== null ? fe.p2.x - fe.cx : fe.p2.x - fe.p1.x;
         const tangentY = fe.cy !== null ? fe.p2.y - fe.cy : fe.p2.y - fe.p1.y;
         const tLen = Math.hypot(tangentX, tangentY) || 1;
@@ -2178,12 +2217,12 @@ export class AetherEngine {
         const tipY = fe.p2.y - (tangentY / tLen) * tipOffset;
 
         ctx.save();
-        ctx.globalAlpha = isHoverFocus ? 0.90 : 0.74;
-        ctx.strokeStyle = meta.color;
-        ctx.lineWidth = isHoverFocus ? Math.max(1.4, w * 1.45) : Math.max(1.15, w * 1.2);
+        ctx.globalAlpha = isHoverFocus ? 0.94 : 0.78;
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = isHoverFocus ? Math.max(1.6, w * 1.6) : Math.max(1.2, w * 1.25);
         if (isHoverFocus) {
-          ctx.shadowColor = meta.color;
-          ctx.shadowBlur = 5;
+          ctx.shadowColor = tipColor;
+          ctx.shadowBlur = 6;
         }
         if (meta.dashed) ctx.setLineDash([5, 4]);
         ctx.beginPath();
@@ -2218,7 +2257,7 @@ export class AetherEngine {
         ctx.restore();
 
         // Crisp directional arrowhead pointing caller -> callee / importer -> imported
-        this.drawEdgeArrow(ctx, tipX, tipY, angle, isHoverFocus ? 8.5 : 7.2, meta.color, isHoverFocus ? 0.95 : 0.85);
+        this.drawEdgeArrow(ctx, tipX, tipY, angle, isHoverFocus ? 8.8 : 7.4, tipColor, isHoverFocus ? 0.96 : 0.86);
 
         // Flow bead traveling in call/import direction (source -> target)
         const u = ((now * 0.00072 + i * 0.21) % 1 + 1) % 1;
@@ -2230,18 +2269,18 @@ export class AetherEngine {
           ? inv * inv * fe.p1.y + 2 * inv * u * fe.cy + u * u * fe.p2.y
           : fe.p1.y + (fe.p2.y - fe.p1.y) * u;
         ctx.save();
-        ctx.globalAlpha = isHoverFocus ? 0.92 : 0.78;
+        ctx.globalAlpha = isHoverFocus ? 0.95 : 0.80;
         ctx.beginPath();
-        ctx.arc(bx, by, isHoverFocus ? 2.3 : 1.9, 0, Math.PI * 2);
+        ctx.arc(bx, by, isHoverFocus ? 2.5 : 2.0, 0, Math.PI * 2);
         ctx.fillStyle = '#ffffff';
         ctx.fill();
         ctx.restore();
 
         if (fe.sourceNode.id !== focusId && !neighborSet.has(fe.sourceNode.id)) {
-          neighborSet.set(fe.sourceNode.id, { node: fe.sourceNode, p: fe.p1, color: meta.color });
+          neighborSet.set(fe.sourceNode.id, { node: fe.sourceNode, p: fe.p1, color: pillColor });
         }
         if (fe.targetNode.id !== focusId && !neighborSet.has(fe.targetNode.id)) {
-          neighborSet.set(fe.targetNode.id, { node: fe.targetNode, p: fe.p2, color: meta.color });
+          neighborSet.set(fe.targetNode.id, { node: fe.targetNode, p: fe.p2, color: tipColor });
         }
 
         if (showPillLabels && fe.rel !== 'contains' && dist >= 58) {
@@ -2251,8 +2290,19 @@ export class AetherEngine {
           const my = fe.cx !== null && fe.cy !== null
             ? 0.25 * fe.p1.y + 0.5 * fe.cy + 0.25 * fe.p2.y
             : (fe.p1.y + fe.p2.y) * 0.5;
+          let pillText = meta.tag;
+          if (isHoverFocus) {
+            const ep = fe.targetNode.metadata?.endpoint || fe.sourceNode.metadata?.endpoint;
+            if (ep?.path) {
+              const m = ep.method ? `${ep.method} ` : '';
+              pillText = `${m}${ep.path}`.slice(0, 28);
+            } else if (fe.edgeLabel) {
+              const cleaned = fe.edgeLabel.replace(/^Appel\s+/i, '➔ ').trim();
+              if (cleaned.length > 0) pillText = cleaned.slice(0, 26);
+            }
+          }
           ctx.font = '700 8.5px ui-monospace, monospace';
-          const tw = ctx.measureText(meta.tag).width + 8;
+          const tw = ctx.measureText(pillText).width + 8;
           const th = 14;
           const tx = mx - tw * 0.5;
           const ty = my - 7;
@@ -2261,17 +2311,17 @@ export class AetherEngine {
           );
           if (!overlaps) {
             placedTagBoxes.push({ x: tx, y: ty, w: tw, h: th });
-            ctx.fillStyle = 'rgba(7, 10, 18, 0.90)';
+            ctx.fillStyle = 'rgba(7, 10, 18, 0.92)';
             ctx.beginPath();
             ctx.roundRect(tx, ty, tw, th, 4);
             ctx.fill();
-            ctx.strokeStyle = meta.color;
-            ctx.lineWidth = 0.85;
+            ctx.strokeStyle = pillColor;
+            ctx.lineWidth = 0.95;
             ctx.stroke();
-            ctx.fillStyle = meta.color;
+            ctx.fillStyle = pillColor;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.fillText(meta.tag, mx, my + 0.5);
+            ctx.fillText(pillText, mx, my + 0.5);
           }
         }
       }
@@ -2370,10 +2420,14 @@ export class AetherEngine {
       if (!this.state.settings.showFileTitles && !isFocus) continue;
       if (!this.state.settings.showCweBubbles && getNodeAlertKind(n, this.isAnomalyIgnored) === 'security') continue;
       if (isXray && !this.activeNeighbors.has(n.id)) continue;
-      if (!isFocus && zoom < 0.30) continue;
-      if (!isFocus && zoom < 0.55 && !n.is_file && !n.is_class) continue;
+      const matchedRule =
+        this.activeNodeRules.length > 0 ? matchVisualNodeRule(n, this.activeNodeRules) : null;
+      const isRuleHighlight = Boolean(matchedRule && matchedRule.always_visible !== false);
 
-      if (!isFocus && hideDense) {
+      if (!isFocus && zoom < 0.30) continue;
+      if (!isFocus && zoom < 0.55 && !n.is_file && !n.is_class && !isRuleHighlight) continue;
+
+      if (!isFocus && hideDense && !isRuleHighlight) {
         const cl = this.clusters.get(n.folder || n.cluster_id || 'root');
         if (cl && cl.count > denseLimit) continue;
       }
@@ -2384,10 +2438,32 @@ export class AetherEngine {
       }
 
       const rawName = n.name || '';
-      const displayName = !isFocus && rawName.length > maxLen ? rawName.slice(0, maxLen - 2) + '..' : rawName;
+      const effMaxLen = isRuleHighlight ? Math.max(maxLen, 26) : maxLen;
+      const displayName = !isFocus && rawName.length > effMaxLen ? rawName.slice(0, effMaxLen - 2) + '..' : rawName;
       const ly = p.y + Math.max(14, 22 * zoom);
       const tw = ctx.measureText(displayName).width;
-      ctx.fillStyle = isFocus ? '#38bdf8' : 'rgba(226, 232, 240, 0.88)';
+
+      if (matchedRule?.badge) {
+        const badgeText = matchedRule.badge.toUpperCase();
+        ctx.save();
+        ctx.font = '700 8.5px ui-monospace, "SF Mono", Menlo, Consolas, monospace';
+        const bw = ctx.measureText(badgeText).width + 10;
+        const bh = 13;
+        const bx = p.x - bw * 0.5;
+        const by = ly - 24;
+        ctx.fillStyle = 'rgba(7, 10, 19, 0.88)';
+        ctx.strokeStyle = matchedRule.color;
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, bh, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = matchedRule.color;
+        ctx.fillText(badgeText, p.x, by + 9.5);
+        ctx.restore();
+      }
+
+      ctx.fillStyle = isFocus ? '#38bdf8' : matchedRule ? matchedRule.color : 'rgba(226, 232, 240, 0.88)';
       ctx.fillText(displayName, p.x, ly);
       this.labelBounds.push({ x: p.x - tw * 0.5, y: ly - 10, w: tw, h: 13 });
       drawn++;

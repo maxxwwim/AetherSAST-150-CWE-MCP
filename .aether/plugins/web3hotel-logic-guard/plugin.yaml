@@ -1,0 +1,278 @@
+name: web3hotel-logic-guard
+version: 1.1.0
+author: AI Security Agent
+description: Plugin SAST logique métier & CWE critiques pour Web3Hotel (Dual-Balance, NFT, Troc, WebSocket, Routes financières)
+enabled: true
+profile: web3
+tags:
+- web3hotel
+- business-logic
+- economy
+- websockets
+- web3-bridge
+rules:
+- id: WH3-LOGIC-ACCESS-CONTROL
+  cwe_id: CWE-284
+  name: Unguarded Asset Ownership or Mutating Financial Route
+  category: Web3Hotel Logic Guard
+  severity: CRITICAL
+  description: Réassignation de propriété NFT cross-user sans preuve on-chain ou route financière mutative sans garde verifyCsrfOrigin.
+  remediation: Exiger verifyCsrfOrigin sur chaque route mutative et valider cryptographiquement la propriété on-chain avant transfert d'UID.
+  file_extensions:
+  - .js
+  match_mode: line_by_line
+  conditions:
+    must_contain: []
+    must_not_contain:
+    - verifyCsrfOrigin
+    - verifyOnChainOwnership
+    regex_patterns:
+    - isCrossUserImport\s*&&\s*process\.env\.NODE_ENV
+    - router\.post\(\s*['"](?:/buy|/buy-apartment|/:id/buy|/convert-pixel-item|/:sessionId/confirm|/pay-gate)['"]
+    forbidden_tokens: []
+    check_literals: true
+    in_path_matching:
+    - "**/backend/controllers/**"
+    - "**/backend/routes/**"
+    - backend/controllers/**
+    - backend/routes/**
+    ast_scope: outside_test
+  test_cases:
+  - name: detects_unguarded_mutating_route
+    code: "router.post('/:id/buy', sensitiveLimiter, ctrl.buyItem);"
+    file_name: backend/routes/marketplaceRoutes.js
+    should_trigger: true
+  - name: allows_csrf_guarded_route
+    code: "router.post('/:id/buy', verifyCsrfOrigin, ctrl.buyItem);"
+    file_name: backend/routes/marketplaceRoutes.js
+    should_trigger: false
+- id: WH3-LOGIC-DUAL-BALANCE-INVARIANTS
+  cwe_id: CWE-840
+  name: Dual-Balance Economy & Trade Lock Invariant Bypass
+  category: Web3Hotel Logic Guard
+  severity: CRITICAL
+  description: Invariant Dual-Balance ou verrouillage d'inventaire contourné (conversion ALL_WITHDRAWABLE par défaut ou mutation d'item sans vérification TradeSessionItem).
+  remediation: Imposer la politique PROPORTIONAL par défaut et vérifier l'absence de TradeSessionItem actif avant mise en vente ou destruction d'item.
+  file_extensions:
+  - .js
+  match_mode: line_by_line
+  conditions:
+    must_contain: []
+    must_not_contain: []
+    regex_patterns:
+    - (?:policy\s*=\s*|:\s*)['"]ALL_WITHDRAWABLE['"]
+    - await\s+item\.update\(\s*\{\s*is_listed:\s*true\s*\}
+    - await\s+item\.destroy\(\s*\{\s*transaction
+    forbidden_tokens: []
+    check_literals: true
+    not_preceded_within_lines:
+      patterns:
+      - TradeSessionItem
+      - ENFORCE_PROPORTIONAL_POLICY
+      lines: 60
+    in_path_matching:
+    - "**/backend/controllers/**"
+    - "**/backend/services/**"
+    - "**/backend/minigames/**"
+    - backend/controllers/**
+    - backend/services/**
+    - backend/minigames/**
+    ast_scope: outside_test
+  test_cases:
+  - name: detects_all_withdrawable_sybil_default
+    code: "function compute({ policy = 'ALL_WITHDRAWABLE' }) { return policy; }"
+    file_name: backend/minigames/settlement.js
+    should_trigger: true
+  - name: allows_trade_checked_listing
+    code: |-
+      const lock = await TradeSessionItem.findOne({ where: { inventory_item_id: item.id } });
+      await item.update({ is_listed: true }, { transaction: t });
+    file_name: backend/controllers/marketplaceController.js
+    should_trigger: false
+- id: WH3-LOGIC-WEAK-PROOF-VALIDATION
+  cwe_id: CWE-20
+  name: Weak External Proof Validation or Hardcoded Voucher Fallback
+  category: Web3Hotel Logic Guard
+  severity: HIGH
+  description: Validation superficielle de preuve externe ou secret cryptographique de repli codé en dur (txHash validé par simple regex, garde NODE_ENV ou secret par défaut).
+  remediation: Supprimer tout secret de repli en dur, exiger HMAC quel que soit NODE_ENV et vérifier le reçu RPC on-chain du txHash.
+  file_extensions:
+  - .js
+  match_mode: line_by_line
+  conditions:
+    must_contain: []
+    must_not_contain: []
+    regex_patterns:
+    - process\.env\.[A-Z0-9_]*SECRET[A-Z0-9_]*.*\|\|\s*['"][^'"]+['"]
+    - if\s*\(\s*process\.env\.NODE_ENV\s*===\s*['"]production['"]\s*\)
+    - \^0x\[a-fA-F0-9\]\{64\}\$.*\.test\(\s*txHash
+    forbidden_tokens: []
+    check_literals: true
+    not_preceded_within_lines:
+      patterns:
+      - getTransactionReceipt
+      - verifyProviderReceipt
+      lines: 10
+    in_path_matching:
+    - "**/backend/controllers/**"
+    - backend/controllers/**
+    ast_scope: outside_test
+  test_cases:
+  - name: detects_hardcoded_voucher_secret_fallback
+    code: "const s = String(process.env.WALLET_TOPUP_SECRET || 'fallback_voucher_key');"
+    file_name: backend/controllers/walletController.js
+    should_trigger: true
+  - name: allows_receipt_verified_txhash
+    code: |-
+      const receipt = await provider.getTransactionReceipt(txHash);
+      if (!/^0x[a-fA-F0-9]{64}$/.test(txHash)) return;
+    file_name: backend/controllers/walletController.js
+    should_trigger: false
+- id: WH3-LOGIC-UNVERIFIED-RECEIPT-TARGET
+  cwe_id: CWE-345
+  name: Blockchain Receipt Missing Contract or Event Log Verification
+  category: Web3Hotel Logic Guard
+  severity: CRITICAL
+  description: Validation d'un reçu RPC blockchain (receipt.status === 1) sans vérification de receipt.to ni des logs d'événements Transfer.
+  remediation: Vérifier que receipt.to correspond à l'adresse officielle du contrat NFT et inspecter receipt.logs pour valider le transfert réel du tokenId.
+  file_extensions:
+  - .js
+  match_mode: line_by_line
+  conditions:
+    must_contain: []
+    must_not_contain:
+    - receipt.to
+    - receipt.logs
+    regex_patterns:
+    - (?:\.status\s*[!=]==?\s*1|Number\(\s*receipt\.status\s*\)\s*[!=]==?\s*1)
+    forbidden_tokens: []
+    check_literals: true
+    not_preceded_within_lines:
+      patterns:
+      - receipt\.to
+      - receipt\.logs
+      - verifyReceiptContract
+      lines: 20
+    in_path_matching:
+    - "**/backend/controllers/**"
+    - "**/backend/services/**"
+    - backend/controllers/**
+    - backend/services/**
+    ast_scope: outside_test
+  test_cases:
+  - name: detects_receipt_status_without_contract_check
+    code: "if (!receipt || Number(receipt.status) !== 1) return { ok: false };"
+    file_name: backend/controllers/walletController.js
+    should_trigger: true
+  - name: allows_receipt_with_contract_check
+    code: "if (receipt.to !== NFT_CONTRACT || Number(receipt.status) !== 1) return { ok: false };"
+    file_name: backend/controllers/walletController.js
+    should_trigger: false
+- id: WH3-LOGIC-IN-MEMORY-CLUSTER-LOCK
+  cwe_id: CWE-362
+  name: In-Memory Mutex Unsafe for Clustered Nodes
+  category: Web3Hotel Logic Guard
+  severity: HIGH
+  description: Verrouillage critique de session (troc/achats) via un Map JavaScript en mémoire vive inefficace en architecture cluster/multi-instances.
+  remediation: Remplacer le mutex mémoire local par un verrou distribué Redis (Redlock) ou un verrou transactionnel BDD (SELECT ... FOR UPDATE).
+  file_extensions:
+  - .js
+  match_mode: line_by_line
+  conditions:
+    must_contain: []
+    must_not_contain: []
+    regex_patterns:
+    - (?:tradeSessionLocks|roomLocks|orderLocks)\s*=\s*new\s+(?:globalThis\.)?Map\(\)
+    - const\s+tradeSessionLocks\s*=\s*new
+    forbidden_tokens: []
+    check_literals: true
+    in_path_matching:
+    - "**/backend/controllers/**"
+    - "**/backend/services/**"
+    - backend/controllers/**
+    - backend/services/**
+    ast_scope: outside_test
+  test_cases:
+  - name: detects_in_memory_trade_mutex
+    code: "const tradeSessionLocks = new globalThis.Map();"
+    file_name: backend/controllers/tradeController.js
+    should_trigger: true
+  - name: allows_distributed_lock
+    code: "const lock = await redisClient.lock(sessionId);"
+    file_name: backend/controllers/tradeController.js
+    should_trigger: false
+- id: WH3-LOGIC-UNBOUNDED-WEBSOCKET-EVENT
+  cwe_id: CWE-400
+  name: Unthrottled WebSocket Mutating Event
+  category: Web3Hotel Logic Guard
+  severity: HIGH
+  description: Événement WebSocket mutatif (mouvement, chat, meuble) enregistré sans middleware ou fonction de rate-limiting (risque de saturation Event Loop).
+  remediation: Associer un middleware de limitation de débit par socket (ex. socketLimiter) avant d'exécuter la logique métier ou le pathfinding.
+  file_extensions:
+  - .js
+  match_mode: line_by_line
+  conditions:
+    must_contain: []
+    must_not_contain:
+    - socketLimiter
+    - checkRateLimit
+    - rateLimiter
+    regex_patterns:
+    - socket\.on\(\s*['"](?:move|place_furniture|chat|room_interact)['"]\s*,\s*(?:async\s*)?\([^)]*\)\s*=>
+    forbidden_tokens: []
+    check_literals: true
+    in_path_matching:
+    - "**/backend/index.js"
+    - "**/backend/engine/**"
+    - "**/backend/handlers/**"
+    - backend/index.js
+    - backend/engine/**
+    - backend/handlers/**
+    ast_scope: outside_test
+  test_cases:
+  - name: detects_unthrottled_socket_event
+    code: "socket.on('move', async (data) => { await handleMove(data); });"
+    file_name: backend/index.js
+    should_trigger: true
+  - name: allows_throttled_socket_event
+    code: "socket.on('move', socketLimiter, async (data) => { await handleMove(data); });"
+    file_name: backend/index.js
+    should_trigger: false
+- id: WH3-LOGIC-TAX-FLOOR-EVASION
+  cwe_id: CWE-682
+  name: Micro-Transaction Zero-Tax Truncation Evasion
+  category: Web3Hotel Logic Guard
+  severity: MEDIUM
+  description: Calcul de taxe financière utilisant Math.floor sans plancher minimal de 1 PXL, permettant d'échapper à la taxe de 5% via micro-transactions.
+  remediation: Imposer un plancher de taxe minimal de 1 PXL via Math.max(1, tax).
+  file_extensions:
+  - .js
+  match_mode: line_by_line
+  conditions:
+    must_contain: []
+    must_not_contain:
+    - Math.max
+    regex_patterns:
+    - Math\.floor\(\s*(?:Number\()?[a-zA-Z0-9_.]+\s*\*\s*(?:0\.05|TAX_RATE|taxRate|NFT_CATALOG_TAX_RATE)
+    forbidden_tokens: []
+    check_literals: true
+    not_preceded_within_lines:
+      patterns:
+      - Math\.max
+      - MIN_TAX
+      lines: 5
+    in_path_matching:
+    - "**/backend/controllers/**"
+    - "**/backend/services/**"
+    - backend/controllers/**
+    - backend/services/**
+    ast_scope: outside_test
+  test_cases:
+  - name: detects_unfloored_tax_calc
+    code: "const tax = Math.floor(amount * 0.05);"
+    file_name: backend/controllers/marketplaceController.js
+    should_trigger: true
+  - name: allows_floored_tax_calc
+    code: "const tax = Math.max(1, Math.floor(amount * 0.05));"
+    file_name: backend/controllers/marketplaceController.js
+    should_trigger: false

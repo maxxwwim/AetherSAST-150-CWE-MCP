@@ -4,9 +4,30 @@
 // =========================================================================
 
 import type { RgbaColor } from './palette';
+import type { SymbolBubble } from '../types/graph';
 
 export type MembraneStyle = 'organic_12lobe' | 'hex_hull' | 'rect_blueprint' | 'none';
 export type EdgeStyle = 'bezier' | 'straight' | 'orthogonal_pcb';
+
+export interface VisualNodeMatcher {
+  access_level?: string[];
+  symbol_type?: string[];
+  stereotype?: string[];
+  tags?: string[];
+  layer?: string[];
+  file_path_contains?: string[];
+  name_contains?: string[];
+}
+
+export interface VisualNodeRule {
+  id: string;
+  label: string;
+  badge?: string | null;
+  color: string;
+  scale?: number | null;
+  always_visible?: boolean;
+  match?: VisualNodeMatcher;
+}
 
 export interface VisualPaletteConfig {
   background?: string[];
@@ -38,7 +59,67 @@ export interface VisualPluginPack {
   uniforms: Record<string, number>;
   backdrop_glsl?: string | null;
   node_sdf_glsl?: string | null;
+  node_rules?: VisualNodeRule[];
   validation_warnings?: string[];
+}
+
+export function matchVisualNodeRule(
+  node: SymbolBubble,
+  rules?: VisualNodeRule[] | null
+): VisualNodeRule | null {
+  if (!rules || rules.length === 0) return null;
+
+  const accessLevel = String(
+    node.metadata?.access_level || node.metadata?.endpoint?.access_level || ''
+  ).toLowerCase();
+  const symType = String(node.symbol_type || '').toLowerCase();
+  const stereo = String(node.stereotype || '').toLowerCase();
+  const layer = String(node.layer || '').toLowerCase();
+  const filePath = String(node.file_path || '').toLowerCase();
+  const name = String(node.name || '').toLowerCase();
+  const tags = (node.metadata?.tags || []).map((t) => String(t).toLowerCase());
+
+  for (let i = 0; i < rules.length; i++) {
+    const rule = rules[i];
+    const m = rule.match;
+    if (!m) continue;
+
+    let hasPredicate = false;
+
+    if (m.access_level && m.access_level.length > 0) {
+      hasPredicate = true;
+      if (!accessLevel || !m.access_level.some((v) => v.toLowerCase() === accessLevel)) continue;
+    }
+    if (m.symbol_type && m.symbol_type.length > 0) {
+      hasPredicate = true;
+      if (!symType || !m.symbol_type.some((v) => v.toLowerCase() === symType)) continue;
+    }
+    if (m.stereotype && m.stereotype.length > 0) {
+      hasPredicate = true;
+      if (!stereo || !m.stereotype.some((v) => stereo.includes(v.toLowerCase()))) continue;
+    }
+    if (m.tags && m.tags.length > 0) {
+      hasPredicate = true;
+      if (tags.length === 0 || !m.tags.some((v) => tags.includes(v.toLowerCase()))) continue;
+    }
+    if (m.layer && m.layer.length > 0) {
+      hasPredicate = true;
+      if (!layer || !m.layer.some((v) => v.toLowerCase() === layer)) continue;
+    }
+    if (m.file_path_contains && m.file_path_contains.length > 0) {
+      hasPredicate = true;
+      if (!filePath || !m.file_path_contains.some((v) => filePath.includes(v.toLowerCase()))) continue;
+    }
+    if (m.name_contains && m.name_contains.length > 0) {
+      hasPredicate = true;
+      if (!name || !m.name_contains.some((v) => name.includes(v.toLowerCase()))) continue;
+    }
+
+    if (hasPredicate) {
+      return rule;
+    }
+  }
+  return null;
 }
 
 const MAX_GLSL_BYTES = 32 * 1024;

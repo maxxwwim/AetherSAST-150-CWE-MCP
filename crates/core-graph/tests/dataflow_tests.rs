@@ -796,4 +796,42 @@ fn test_track_dataflow_api_standalone() {
     assert!(traces[0].is_vulnerable);
     assert!(!traces[0].is_sanitized);
 }
+
+#[test]
+fn test_dense_diamond_cyclic_dataflow_terminates_quickly() {
+    // Regression test: a 34-layer diamond chain with back-edges (exponential simple paths)
+    // must terminate in milliseconds via polynomial BFS instead of O(2^32) DFS blowup.
+    let mut dfg = DataflowGraph::new();
+    let layers = 34usize;
+
+    let v_start = SsaVar::new("src", 0, "main", 1);
+    let v_end = SsaVar::new("sink", 0, "main", 100);
+    dfg.add_source(TaintSource::new(v_start.clone(), SourceKind::HttpQueryParam, "CWE-89"));
+    dfg.add_sink(TaintSink::new(v_end.clone(), SinkKind::SqlExecution, "CWE-89"));
+
+    let mut prev_pair = (v_start.clone(), v_start);
+    for layer in 1..layers {
+        let a = SsaVar::new(format!("a_{layer}"), 0, "main", layer + 1);
+        let b = SsaVar::new(format!("b_{layer}"), 0, "main", layer + 1);
+        dfg.add_edge(DataflowEdge::new(prev_pair.0.clone(), a.clone(), TaintStepKind::DirectAssignment, layer + 1, false, None));
+        dfg.add_edge(DataflowEdge::new(prev_pair.0.clone(), b.clone(), TaintStepKind::DirectAssignment, layer + 1, false, None));
+        dfg.add_edge(DataflowEdge::new(prev_pair.1.clone(), a.clone(), TaintStepKind::DirectAssignment, layer + 1, false, None));
+        dfg.add_edge(DataflowEdge::new(prev_pair.1.clone(), b.clone(), TaintStepKind::DirectAssignment, layer + 1, false, None));
+        // Cycle back-edge to amplify naive DFS backtracking
+        dfg.add_edge(DataflowEdge::new(a.clone(), prev_pair.0, TaintStepKind::DirectAssignment, layer + 1, false, None));
+        prev_pair = (a, b);
+    }
+    // Distance is 34 > MAX_TAINT_DEPTH (32): must quickly determine unreachable within 32 hops
+    dfg.add_edge(DataflowEdge::new(prev_pair.0, v_end.clone(), TaintStepKind::DirectAssignment, 99, false, None));
+    dfg.add_edge(DataflowEdge::new(prev_pair.1, v_end, TaintStepKind::DirectAssignment, 99, false, None));
+
+    let t0 = std::time::Instant::now();
+    let traces = dfg.track_dataflow();
+    assert!(traces.is_empty(), "34-hop path exceeds MAX_TAINT_DEPTH (32)");
+    assert!(
+        t0.elapsed().as_secs_f64() < 1.0,
+        "Diamond+cycle dataflow must finish in <1s, took {:?}",
+        t0.elapsed()
+    );
+}
 mod taint_dsl_tests;

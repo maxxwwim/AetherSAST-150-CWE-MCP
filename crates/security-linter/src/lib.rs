@@ -1,3 +1,5 @@
+pub mod ai_agent_rules;
+pub mod authz_matrix;
 pub mod community_bundle;
 pub mod contract;
 pub mod cpp_rules;
@@ -16,6 +18,8 @@ pub mod secret_masker;
 pub mod semgrep_importer;
 pub mod zig_rules;
 
+pub use ai_agent_rules::AiAgentSecurityRules;
+pub use authz_matrix::AuthzMatrixAnalyzer;
 pub use community_bundle::CommunityBundle;
 pub use contract::{EarsRequirement, ReadmeContract, ReadmeFrontmatter, SecurityRules};
 pub use cpp_rules::CppSecurityRules;

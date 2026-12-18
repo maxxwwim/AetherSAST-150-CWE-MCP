@@ -106,6 +106,27 @@ pub fn generate_modern_standalone_html(
         .replace("<!--", "<\\!--");
 
     let active_key = if norm_active == "vault-notes" { "vault" } else { "code" };
+    let visual_plugins_json = code_graph
+        .and_then(|g| g.project_path.as_deref())
+        .and_then(|p| {
+            let root = std::path::Path::new(p);
+            let visuals_dir = root.join(".aether").join("plugins").join("visuals");
+            if !visuals_dir.is_dir() {
+                return None;
+            }
+            let active_id = crate::api_routes::load_project_settings(root)
+                .and_then(|s| s.active_visual_plugin);
+            let inv = crate::visual_plugin_routes::build_visual_plugins_inventory(root, active_id, 1);
+            if inv.plugins.is_empty() {
+                None
+            } else {
+                serde_json::to_string(&inv)
+                    .ok()
+                    .map(|s| s.replace("</", "<\\/").replace("<!--", "<\\!--"))
+            }
+        })
+        .unwrap_or_else(|| "null".to_string());
+
     let injection = format!(
         "<div id=\"view-mode-toggle\" style=\"display:none\" aria-hidden=\"true\">\n\
          <button id=\"btn-view-mode-code\" onclick=\"switchProjectViewMode('code')\"></button>\n\
@@ -115,6 +136,7 @@ pub fn generate_modern_standalone_html(
          </div>\n\
          <script>\n\
          window.__AETHERSCOPE_DUAL_GRAPH__ = {};\n\
+         window.__AETHERSCOPE_VISUAL_PLUGINS__ = {};\n\
          window.__PHYSICS_WORKER_CODE__ = {};\n\
          window.__AETHERSCOPE_DATA__ = window.__AETHERSCOPE_DUAL_GRAPH__.{} || window.__AETHERSCOPE_DUAL_GRAPH__.code || window.__AETHERSCOPE_DUAL_GRAPH__.vault || {{ project_name: 'AetherScope', nodes: [], edges: [], stats: {{}} }};\n\
          window.AETHER_GRAPH_DATA = window.__AETHERSCOPE_DATA__;\n\
@@ -132,7 +154,7 @@ pub fn generate_modern_standalone_html(
              return {{ project_type: window.__AETHERSCOPE_DUAL_GRAPH__?.project_type || 'Mixed' }};\n\
          }}\n\
          </script>",
-        safe_dual_json, worker_json, active_key
+        safe_dual_json, visual_plugins_json, worker_json, active_key
     );
 
     let dist_html = get_dist_index_html();
@@ -533,5 +555,42 @@ pub async fn sync_vault_state(shared_lock: &Mutex<String>) {
         assert!(html.contains("window.__AETHERSCOPE_DATA__"));
         assert!(html.contains("system_prompt"));
         assert!(html.contains("window.__AETHERSCOPE_DUAL_GRAPH__"));
+    }
+
+    #[test]
+    #[ignore = "Manual export of WebHotel3 - Copie standalone GitHub Pages demo with custom visual plugins"]
+    fn test_export_webhotel3_demo_html() {
+        let target = std::path::PathBuf::from(r"C:\Users\1234\Desktop\Projets\WebHotel3 - Copie");
+        assert!(target.is_dir(), "Target project not found: {}", target.display());
+
+        let scanner = ast_scanner::scanner::ProjectScanner {
+            use_cache: false,
+            ..ast_scanner::scanner::ProjectScanner::default()
+        };
+        let mut code_graph = scanner.scan_project(&target);
+        code_graph.project_path = Some(target.to_string_lossy().to_string());
+        code_graph.project_name = "WebHotel3".to_string();
+
+        let html = generate_modern_standalone_html(
+            Some(&code_graph),
+            None,
+            DetectedProjectType::PureCode,
+            "code",
+        );
+
+        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let root = std::fs::canonicalize(manifest_dir.join("../..")).unwrap();
+        let docs_index = root.join("docs").join("index.html");
+        std::fs::write(&docs_index, &html).unwrap();
+
+        assert!(html.contains("web3hotel-token-flow"));
+        assert!(html.contains("web3hotel-endpoints"));
+        println!(
+            "✅ Exported WebHotel3 demo to {} ({} bytes, {} nodes, {} edges)",
+            docs_index.display(),
+            html.len(),
+            code_graph.nodes.len(),
+            code_graph.edges.len()
+        );
     }
 }

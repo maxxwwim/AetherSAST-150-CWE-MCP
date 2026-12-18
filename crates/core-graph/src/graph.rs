@@ -37,6 +37,8 @@ pub struct AetherGraph {
     pub stats: GraphStats,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dataflow_graph: Option<crate::dataflow::DataflowGraph>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authz_matrix: Option<crate::authz::AuthzMatrixReport>,
 }
 
 impl AetherGraph {
@@ -53,6 +55,7 @@ impl AetherGraph {
             edges: Vec::new(),
             stats: GraphStats::default(),
             dataflow_graph: None,
+            authz_matrix: None,
         }
     }
 
@@ -80,30 +83,38 @@ impl AetherGraph {
             Vec::new()
         };
 
-        for trace in &traces {
-            let sink_file = &trace.sink.file_path;
-            let sink_line = trace.sink.line;
-            let sink_var = &trace.sink.var.name;
+        let anomaly_node_indices: Vec<usize> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| (!n.metadata.cve_anomalies.is_empty()).then_some(i))
+            .collect();
 
-            for node in &mut self.nodes {
-                for anom in &mut node.metadata.cve_anomalies {
-                    let cwe_match = crate::dataflow::types::cwe_matches(&anom.cve_id, &trace.sink.cwe);
-                    let path_match = anom.file_path == *sink_file
-                        || anom.file_path.ends_with(sink_file)
-                        || sink_file.ends_with(&anom.file_path);
-                    let matches_loc = (anom.line_number == sink_line && (path_match || cwe_match))
-                        || (anom.transmitted_data.as_deref() == Some(sink_var) && cwe_match);
+        if !anomaly_node_indices.is_empty() {
+            for trace in &traces {
+                let sink_file = &trace.sink.file_path;
+                let sink_line = trace.sink.line;
+                let sink_var = &trace.sink.var.name;
 
-                    if matches_loc {
-                        anom.taint_trace = Some(trace.clone());
-                        anom.is_reachable = !trace.is_sanitized;
+                for &idx in &anomaly_node_indices {
+                    let node = &mut self.nodes[idx];
+                    for anom in &mut node.metadata.cve_anomalies {
+                        let cwe_match = crate::dataflow::types::cwe_matches(&anom.cve_id, &trace.sink.cwe);
+                        let path_match = anom.file_path == *sink_file
+                            || anom.file_path.ends_with(sink_file)
+                            || sink_file.ends_with(&anom.file_path);
+                        let matches_loc = (anom.line_number == sink_line && (path_match || cwe_match))
+                            || (anom.transmitted_data.as_deref() == Some(sink_var) && cwe_match);
+
+                        if matches_loc {
+                            anom.taint_trace = Some(trace.clone());
+                            anom.is_reachable = !trace.is_sanitized;
+                        }
                     }
-                }
 
-                if !node.metadata.cve_anomalies.is_empty()
-                    && node.metadata.cve_anomalies.iter().all(|a| !a.is_reachable)
-                {
-                    node.has_security_violation = false;
+                    if node.metadata.cve_anomalies.iter().all(|a| !a.is_reachable) {
+                        node.has_security_violation = false;
+                    }
                 }
             }
         }

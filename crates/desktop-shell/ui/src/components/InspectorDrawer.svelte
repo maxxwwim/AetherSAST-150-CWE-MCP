@@ -890,6 +890,116 @@
             </div>
           </div>
 
+          <!-- Visual Endpoint I/O & Access Documentation Card -->
+          {#if symbol.metadata?.endpoint}
+            {@const ep = symbol.metadata.endpoint}
+            {@const lvl = String(symbol.metadata.access_level || ep.access_level || 'public').toLowerCase()}
+            <div class="p-3 rounded-xl bg-gradient-to-br from-slate-900/95 via-[#0b1222]/95 to-slate-950/95 border {lvl === 'admin' ? 'border-rose-500/50' : lvl === 'player' ? 'border-cyan-500/50' : 'border-emerald-500/50'} space-y-2.5 shadow-lg">
+              <div class="flex items-center justify-between gap-2">
+                <div class="text-[10px] font-mono uppercase tracking-wider text-slate-300 font-bold">
+                  📡 Contrat Visuel Endpoint & I/O
+                </div>
+                {#if lvl === 'admin'}
+                  <span class="px-2 py-0.5 rounded-full text-[9.5px] font-mono font-bold bg-rose-500/20 text-rose-300 border border-rose-500/50">
+                    🔒 ADMIN ONLY
+                  </span>
+                {:else if lvl === 'player'}
+                  <span class="px-2 py-0.5 rounded-full text-[9.5px] font-mono font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/50">
+                    🎮 JOUEUR (JWT)
+                  </span>
+                {:else}
+                  <span class="px-2 py-0.5 rounded-full text-[9.5px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/50">
+                    🌐 PUBLIC
+                  </span>
+                {/if}
+              </div>
+
+              <!-- Method + Mounted Route -->
+              <div class="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-black/55 border border-white/10 font-mono text-[11px]">
+                <span class="px-1.5 py-0.5 rounded text-[9.5px] font-bold {ep.method === 'DELETE' ? 'bg-rose-500/25 text-rose-300' : ep.method === 'POST' || ep.method === 'PATCH' || ep.method === 'PUT' ? 'bg-amber-500/25 text-amber-300' : ep.method === 'WS' ? 'bg-purple-500/25 text-purple-300' : 'bg-emerald-500/25 text-emerald-300'}">
+                  {ep.method || 'HTTP'}
+                </span>
+                <span class="text-white font-semibold truncate">{ep.path || symbol.name}</span>
+              </div>
+
+              <!-- Middlewares Pipeline -->
+              {#if ep.middlewares && ep.middlewares.length > 0}
+                <div class="space-y-1">
+                  <div class="text-[9.5px] font-mono uppercase text-slate-400">🛡️ Pipeline Middlewares</div>
+                  <div class="flex flex-wrap items-center gap-1">
+                    {#each ep.middlewares as mw, idx}
+                      <span class="px-1.5 py-0.5 rounded text-[9.5px] font-mono border {mw.toLowerCase().includes('admin') ? 'bg-rose-500/15 text-rose-300 border-rose-500/40' : mw.toLowerCase().includes('auth') || mw.toLowerCase().includes('csrf') ? 'bg-cyan-500/15 text-cyan-200 border-cyan-500/40' : 'bg-white/5 text-slate-300 border-white/10'}">
+                        {mw}
+                      </span>
+                      {#if idx < ep.middlewares.length - 1}
+                        <span class="text-slate-500 text-[9px]">→</span>
+                      {/if}
+                    {/each}
+                  </div>
+                </div>
+              {/if}
+
+              <!-- Inputs (Zod / Path / File / Socket) -->
+              <div class="space-y-1">
+                <div class="flex items-center justify-between text-[9.5px] font-mono uppercase text-emerald-300">
+                  <span>📥 Données d'Entrée ({ep.inputs?.length || 0})</span>
+                  {#if ep.validator}
+                    <span class="text-[9px] text-emerald-400/80 normal-case">Zod: {ep.validator}</span>
+                  {/if}
+                </div>
+                {#if ep.inputs && ep.inputs.length > 0}
+                  <div class="rounded-lg bg-black/45 border border-emerald-500/25 divide-y divide-white/5 max-h-44 overflow-y-auto">
+                    {#each ep.inputs as inp}
+                      <div class="px-2 py-1.5 flex items-center justify-between gap-2 text-[10px] font-mono">
+                        <div class="flex items-center gap-1.5 min-w-0">
+                          <span class="px-1 py-0.2 rounded bg-white/5 text-[8.5px] text-slate-400 uppercase">{inp.source || 'body'}</span>
+                          <span class="text-emerald-200 font-semibold truncate">{inp.name}</span>
+                          {#if inp.required}
+                            <span class="text-rose-400 text-[9px]" title="Champ requis">*</span>
+                          {/if}
+                        </div>
+                        <span class="text-sky-300 text-[9.5px] shrink-0">{inp.field_type || 'any'}</span>
+                      </div>
+                    {/each}
+                  </div>
+                {:else}
+                  <div class="px-2 py-1 rounded bg-black/30 text-[10px] font-mono text-slate-500 italic">
+                    Aucun paramètre de body requis (requête GET / contexte JWT).
+                  </div>
+                {/if}
+              </div>
+
+              <!-- Function / Handler Description -->
+              {#if ep.handler || ep.summary || symbol.docstring}
+                <div class="space-y-1">
+                  <div class="text-[9.5px] font-mono uppercase text-indigo-300">⚙️ Fonction & Handler</div>
+                  <div class="p-2 rounded-lg bg-black/40 border border-indigo-500/25 space-y-1">
+                    {#if ep.handler}
+                      <div class="font-mono text-[10px] text-indigo-200">Handler : <span class="text-white font-semibold">{ep.handler}</span></div>
+                    {/if}
+                    {#if ep.summary || symbol.docstring}
+                      <p class="text-[10.5px] text-slate-200 leading-relaxed whitespace-pre-wrap">{ep.summary || symbol.docstring}</p>
+                    {/if}
+                  </div>
+                </div>
+              {/if}
+
+              <!-- Outputs -->
+              {#if ep.outputs && ep.outputs.length > 0}
+                <div class="space-y-1">
+                  <div class="text-[9.5px] font-mono uppercase text-sky-300">📤 Données de Sortie ({ep.outputs.length})</div>
+                  <div class="flex flex-wrap gap-1">
+                    {#each ep.outputs as out}
+                      <span class="px-2 py-0.5 rounded bg-sky-500/12 border border-sky-500/35 font-mono text-[9.5px] text-sky-200">
+                        {out}
+                      </span>
+                    {/each}
+                  </div>
+                </div>
+              {/if}
+            </div>
+          {/if}
+
           <!-- Function / Class Declaration & Signature + Docstring -->
           {#if fullDeclaration || symbol.docstring || lazyAstComment}
             <div class="p-2.5 rounded-lg bg-slate-900/85 border border-sky-500/30 space-y-2">

@@ -252,10 +252,18 @@
   async function browseAndOpenProject() {
     isBusy = true;
     feedback = null;
+    cockpitState.cancelPendingSettingsSync();
     try {
       const res = await api.pickProject();
       if (res?.status === 'ok' && res.graph) {
         cockpitState.setGraph(res.graph);
+        const [verRes] = await Promise.allSettled([
+          api.getGraphVersion(),
+          cockpitState.syncProjectStatus(),
+        ]);
+        if (verRes.status === 'fulfilled' && typeof verRes.value?.version === 'number') {
+          cockpitState.graphVersion = verRes.value.version;
+        }
         cockpitState.requestCameraFit();
         if (res.project_path) projectPath = res.project_path;
         feedback = { ok: true, text: `✅ Projet chargé : ${res.project_path} (${res.graph.nodes.length} nœuds)` };
@@ -302,13 +310,23 @@
     const target = (overridePath ?? projectPath).trim() || '.';
     projectPath = target;
     isBusy = true;
+    cockpitState.cancelPendingSettingsSync();
     cockpitState.isScanningProject = true;
     cockpitState.scanningTargetPath = target;
     feedback = null;
     try {
-      const g = await api.analyzeProject(target, cockpitState.settings.exclusions);
+      const curPath = stripWinPrefix(cockpitState.graph.project_path || '').trim().toLowerCase();
+      const reqPath = stripWinPrefix(target).trim().toLowerCase();
+      const sameProj = reqPath === '.' || (Boolean(curPath) && curPath === reqPath);
+      const g = await api.analyzeProject(target, sameProj ? cockpitState.settings.exclusions : undefined);
       cockpitState.setGraph(g);
-      await cockpitState.syncProjectStatus().catch(() => {});
+      const [verRes] = await Promise.allSettled([
+        api.getGraphVersion(),
+        cockpitState.syncProjectStatus(),
+      ]);
+      if (verRes.status === 'fulfilled' && typeof verRes.value?.version === 'number') {
+        cockpitState.graphVersion = verRes.value.version;
+      }
       cockpitState.requestCameraFit();
       feedback = { ok: true, text: `✅ Rescan terminé : ${g.nodes.length} nœuds · ${g.edges.length} flux` };
     } catch {

@@ -6,7 +6,7 @@
 
 # 🪐 AetherScope / AetherSAST (v2.7.0)
 
-### **Real-Time Static Application Security Testing (222 Native Rules + 24 Semgrep = 246 Rules) • SSA Taint Dataflow • Reachable SCA • BLAKE3 AST Cache (5.6x) & Cryptographic Governance • Ultra Path Guard & SecretGuard • WebGL 2 Spatial Cockpit & Full-Screen IDE • Native MCP Server (<15ms)**
+### **Real-Time Static Application Security Testing (234 Native Rules + 24 Semgrep = 258 Rules) • OWASP LLM / MCP & AI Rules Security • Route × AuthZ IDOR Matrix • SSA Taint Dataflow • Reachable SCA • BLAKE3 AST Cache (5.6x) • WebGL 2 Spatial Cockpit & Native MCP Server (<15ms)**
 
 <p align="right">
   <b>English 🇬🇧</b> | <a href="./README.fr.md">Français 🇫🇷 (Version originale)</a>
@@ -16,7 +16,7 @@
 [![Live Demo](https://img.shields.io/badge/Live_Demo-WebGL_2_Cockpit_Online-06b6d4?style=for-the-badge&logo=googlechrome)](https://maxxwwim.github.io/AetherSAST-150-CWE-MCP/)
 [![M8ven Score](https://m8ven.ai/badge/mcp/maxxwwim-aetherscope-sast-150-cwe-blake3-serveur-mcp-visualiseur-de-co-j4mhm7)](https://m8ven.ai/mcp/maxxwwim-aetherscope-sast-150-cwe-blake3-serveur-mcp-visualiseur-de-co-j4mhm7?s=readme)
 [![Rust](https://img.shields.io/badge/Rust-100%25_Native_2021-orange?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
-[![SAST Linter](https://img.shields.io/badge/SAST-222_Native_%2B_24_Semgrep-ef4444?style=for-the-badge&logo=securityscorecard)](./CWE_CATALOG.md)
+[![SAST Linter](https://img.shields.io/badge/SAST-234_Native_%2B_24_Semgrep-ef4444?style=for-the-badge&logo=securityscorecard)](./CWE_CATALOG.md)
 [![WebGL 2](https://img.shields.io/badge/WebGL_2-120_FPS_Instanced_SDF-38bdf8?style=for-the-badge&logo=webgl)](https://www.khronos.org/webgl/)
 [![MCP Server](https://img.shields.io/badge/MCP-JSON--RPC_2.0_Stdio-a855f7?style=for-the-badge)](https://modelcontextprotocol.io/)
 [![License: Non-Commercial](https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-blue?style=for-the-badge)](./LICENSE)
@@ -34,11 +34,11 @@
 |                                 🪐 AETHERSCOPE / AETHERSAST v2.7.0                                |
 +---------------------------------+---------------------------------+-------------------------------+
 |    🛡️ ADVANCED SAST & SCA       |    🏛️ ARCHITECTURAL CONTRACTS   |    🤖 AI AGENT ORCHESTRATION  |
-|  - 222 Native + 24 Semgrep Rules|  - EARS Syntax Requirements     |  - Native stdio MCP Server    |
-|  - 28 Novel AETHER-* Detectors  |  - BLAKE3 Cryptographic Locks   |  - 10 Combined Tools          |
-|  - --plugins & Taint/Window DSL |  - Folder & File Line Budgets   |  - Real-Time Patch Firewall   |
-|  - SSA Dataflow & Reachable SCA |  - Orange / Red Visual Status   |  - Ultra Path Guard + Secrets |
-|  - SARIF 2.1.0 CI/CD Exporter   |  - Integrated Multi-Tab IDE     |  - BLAKE3 AST Cache (5.6x)    |
+|  - 234 Native + 24 Semgrep Rules|  - EARS Syntax Requirements     |  - Native stdio MCP Server    |
+|  - 40 AETHER-* (incl. AI & AuthZ)|  - BLAKE3 Cryptographic Locks   |  - 12 Combined Tools          |
+|  - Route × AuthZ IDOR Matrix    |  - Folder & File Line Budgets   |  - Real-Time Patch Firewall   |
+|  - SSA Dataflow (incl. LLM/RAG) |  - Orange / Red Visual Status   |  - Ultra Path Guard + Secrets |
+|  - SARIF 2.1.0 & Reachable SCA  |  - Integrated Multi-Tab IDE     |  - BLAKE3 AST Cache (5.6x)    |
 +---------------------------------+---------------------------------+-------------------------------+
 ```
 
@@ -46,10 +46,12 @@
 
 ## 🛡️ 1. Real-Time SAST Engine & Security Intelligence
 
-The core analysis engine in [`crates/security-linter`](./crates/security-linter/README.md) evaluates **222 native security rules** across 35 vulnerability families (including 28 non-CWE `AETHER-*` detectors) alongside **24 embedded Semgrep OWASP/CWE community rules** (**246 total rules**). Audits execute in parallel across 11 programming languages with a persistent **BLAKE3 AST cache (`5.6x` speedup)**, completing incremental checks in under 50 milliseconds upon every file modification.
+The core analysis engine in [`crates/security-linter`](./crates/security-linter/README.md) evaluates **234 native security rules** across 37 vulnerability families (including 28 non-CWE `AETHER-*` detectors, 10 `AETHER-AI-*` OWASP LLM/MCP detectors, and 2 `AETHER-AUTHZ-*` route matrix detectors) alongside **24 embedded Semgrep OWASP/CWE community rules** (**258 total rules**). Audits execute in parallel across 11 programming languages with a persistent **BLAKE3 AST cache (`5.6x` speedup)**, completing incremental checks in under 50 milliseconds upon every file modification.
 
 ### Key Capabilities
 
+- **10 OWASP LLM & Agentic MCP Security Rules (`AETHER-AI-*`) + LLM SSA Taint**: Implemented in `ai_agent_rules.rs` and `taint_extractor.rs` to catch Prompt Injection (`OWASP-LLM01` + `SourceKind::RagContext` / `SinkKind::LlmPrompt`), Excessive Agency (`OWASP-LLM06` + `SourceKind::LlmOutput`), Improper Output Handling (`OWASP-LLM05`), MCP Tool Poisoning & unsafe stdio shell execution, `.cursorrules` / `CLAUDE.md` / `SKILL.md` / `mcp.json` backdoors & Unicode tag smuggling, RAG SSRF, ML model pickle/torch RCE (`OWASP-LLM03`), and unbounded agent loops (`OWASP-LLM10`).
+- **Route × AuthZ Outlier Matrix & Orphan Endpoint Hunter (`AETHER-AUTHZ-*`)**: Cross-file authorization analyzer in `authz_matrix.rs` covering Axum, Actix/Rocket, Express/Fastify/Hono, FastAPI/Flask, Laravel/Symfony, and ASP.NET. Resolves router middlewares, inline guards, and cross-file handler bodies to flag unprotected orphan routes (`CWE-862`) and unguarded sensitive mutations (`CWE-306`), exposed via `aether://security/authz-matrix`.
 - **28 Exclusive Non-CWE Novel Detectors (`AETHER-*`)**: Implemented in `epic_novel_rules.rs` to detect stealth backdoors, compiler soundness anomalies, BiDi Trojan Source unicode tricks, async TLS context bleed, `rkyv` relative pointer exploits, and compile-time `build.rs` droppers.
 - **Dual-Pass Lexical Comment & String Masking**: `lexer.rs` neutralizes comments and string literals prior to evaluating syntax patterns, preserving exact line numbers and byte offsets while preventing false-positive noise.
 - **Specialized Multi-Stack Security Engines**:
@@ -118,7 +120,7 @@ AetherScope provides a dedicated, native **Model Context Protocol (MCP)** server
 | `aetherscope_scan_project` | Standalone parallel rescan trigger refreshing the AST and graph models. |
 
 ### MCP Resources & Guided Prompts
-- **5 URI Resources (`aether://*`)**: `aether://graph/summary`, `aether://audit/live`, `aether://contracts/manifest`, `aether://tasks/active`, `aether://agents/swarm`.
+- **8 URI Resources (`aether://*`)**: `aether://graph/summary`, `aether://audit/live`, `aether://contracts/manifest`, `aether://tasks/active`, `aether://agents/swarm`, `aether://chat/inbox`, `aether://sast/diff`, `aether://security/authz-matrix`.
 - **5 System Prompts**: `diagnostic_session_start`, `surgical_feature_workflow`, `audit_security_cwe`, `refactor_contract_violation`, `scaffold_game_server`.
 - **Multi-Agent Swarm Telemetry**: Connect multiple AI agents simultaneously; each receives an assigned color badge from a 12-color hex palette, recording live actions in `.aether/ai_telemetry_cache.json`.
 

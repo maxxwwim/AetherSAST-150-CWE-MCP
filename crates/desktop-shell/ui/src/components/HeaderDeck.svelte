@@ -157,13 +157,23 @@
     if (isAnalyzingBar) return;
     isAnalyzingBar = true;
     openMenu = null;
+    cockpitState.cancelPendingSettingsSync();
     cockpitState.isScanningProject = true;
     cockpitState.scanningTargetPath = target;
     try {
-      const g = await api.analyzeProject(target, cockpitState.settings.exclusions);
+      const curPath = stripWinPrefix(cockpitState.graph.project_path || '').trim().toLowerCase();
+      const reqPath = stripWinPrefix(target).trim().toLowerCase();
+      const sameProj = reqPath === '.' || (Boolean(curPath) && curPath === reqPath);
+      const g = await api.analyzeProject(target, sameProj ? cockpitState.settings.exclusions : undefined);
       if (g && Array.isArray(g.nodes)) {
         cockpitState.setGraph(g);
-        await cockpitState.syncProjectStatus().catch(() => {});
+        const [verRes] = await Promise.allSettled([
+          api.getGraphVersion(),
+          cockpitState.syncProjectStatus(),
+        ]);
+        if (verRes.status === 'fulfilled' && typeof verRes.value?.version === 'number') {
+          cockpitState.graphVersion = verRes.value.version;
+        }
         cockpitState.requestCameraFit();
       }
     } catch (err: any) {
@@ -179,13 +189,20 @@
     if (isAnalyzingBar) return;
     fileActionError = null;
     isAnalyzingBar = true;
+    cockpitState.cancelPendingSettingsSync();
     try {
       const res = await api.pickProject();
       if (res?.status === 'cancelled') return;
       if (res?.project_path) folderInput = stripWinPrefix(res.project_path);
       if (res?.graph && Array.isArray(res.graph.nodes)) {
         cockpitState.setGraph(res.graph);
-        await cockpitState.syncProjectStatus().catch(() => {});
+        const [verRes] = await Promise.allSettled([
+          api.getGraphVersion(),
+          cockpitState.syncProjectStatus(),
+        ]);
+        if (verRes.status === 'fulfilled' && typeof verRes.value?.version === 'number') {
+          cockpitState.graphVersion = verRes.value.version;
+        }
         cockpitState.requestCameraFit();
       } else if (res?.status && res.status !== 'ok') {
         fileActionError = res.message || 'Impossible d’ouvrir le projet sélectionné.';
@@ -680,7 +697,7 @@
         },
         {
           kind: 'item', icon: Plug, iconClass: 'text-sky-400',
-          label: 'Module MCP IA', desc: '10 outils & config Claude / Cursor / Antigravity',
+          label: 'Module MCP IA', desc: '12 outils (SAST ↔ IA) & config Claude / Cursor / Antigravity',
           run: () => (cockpitState.isMcpModalOpen = true)
         },
         {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { cockpitState, normalizeEdgeRelation } from '../state/graphState.svelte';
   import { getFolderColor, formatFolderLabel } from '../engine/palette';
+  import { matchVisualNodeRule } from '../engine/visualPlugins';
   import {
     SlidersHorizontal,
     Layers,
@@ -50,6 +51,26 @@
     layers: true,
     links: true,
     cve: true,
+  });
+
+  // Live visual plugin node_rules legend & counts
+  const visualRuleEntries = $derived.by(() => {
+    const pack = cockpitState.activeVisualPluginPack;
+    const rules = pack?.node_rules;
+    if (!rules || rules.length === 0) return [];
+    const counts = new Map<string, number>();
+    for (const r of rules) counts.set(r.id, 0);
+    for (const n of cockpitState.graph.nodes) {
+      const matched = matchVisualNodeRule(n, rules);
+      if (matched) counts.set(matched.id, (counts.get(matched.id) || 0) + 1);
+    }
+    return rules.map((r) => ({
+      id: r.id,
+      label: r.label,
+      badge: r.badge,
+      color: r.color,
+      count: counts.get(r.id) || 0,
+    }));
   });
 
   // Live module counts from graph nodes
@@ -183,6 +204,39 @@
       </div>
 
       <div class="flex-1 overflow-y-auto p-3 space-y-2.5">
+        {#if visualRuleEntries.length > 0}
+          <!-- 0. Légende du Plugin Visuel Actif (node_rules) -->
+          <div class="rounded-lg border border-fuchsia-500/30 bg-fuchsia-500/[0.06] overflow-hidden">
+            <div class="px-2.5 py-1.5 space-y-1 bg-fuchsia-500/10 border-b border-fuchsia-500/20">
+              <div class="flex items-center justify-between">
+                <span class="font-semibold text-fuchsia-200 text-[11px] truncate">
+                  🎨 {cockpitState.activeVisualPluginPack?.name || 'Plugin Visuel'}
+                </span>
+                <span class="text-[9.5px] font-mono text-fuchsia-300/80">
+                  {visualRuleEntries.reduce((acc, r) => acc + r.count, 0)} cibles
+                </span>
+              </div>
+              <div class="h-1 rounded-full w-full" style="background: linear-gradient(90deg, #38bdf8 0%, #6366f1 22%, #a855f7 40%, #d946ef 56%, #f43f5e 74%, #dc2626 88%, #991b1b 100%);"></div>
+            </div>
+            <div class="p-2 space-y-1">
+              {#each visualRuleEntries as rule}
+                <div class="flex items-center justify-between gap-2 px-2 py-1 rounded bg-black/35 border border-white/10">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="w-2.5 h-2.5 rounded-full shrink-0 shadow" style="background:{rule.color}; box-shadow: 0 0 8px {rule.color};"></span>
+                    {#if rule.badge}
+                      <span class="px-1 py-0.2 rounded text-[9px] font-mono font-bold border" style="color:{rule.color}; border-color:{rule.color}66; background:{rule.color}18;">
+                        {rule.badge}
+                      </span>
+                    {/if}
+                    <span class="text-[10.5px] text-slate-200 truncate">{rule.label}</span>
+                  </div>
+                  <span class="font-mono text-[10px] font-bold shrink-0" style="color:{rule.color};">{rule.count}</span>
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/if}
+
         <!-- 1. Modules & Dossiers -->
         <div class="rounded-lg border border-white/10 bg-white/[0.02] overflow-hidden">
           <div

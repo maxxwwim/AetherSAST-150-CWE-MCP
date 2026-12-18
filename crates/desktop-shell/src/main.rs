@@ -727,6 +727,15 @@ pub async fn execute_project_pipeline(
     path: PathBuf,
     exclusions: Option<Vec<String>>,
 ) -> core_graph::graph::AetherGraph {
+    let path = normalize_project_path(&path);
+    // Reserve a monotonically increasing epoch immediately so any in-flight
+    // FileWatcher scan or earlier concurrent /api/analyze call cannot overwrite
+    // this newly requested project once it finishes.
+    let my_epoch = state
+        .project_epoch
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        + 1;
+
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -736,12 +745,41 @@ pub async fn execute_project_pipeline(
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "Projet".to_string());
 
-    let mut custom_excl = state.custom_exclusions.read().await.clone();
-    if let Some(req_excl) = exclusions {
-        custom_excl = req_excl.clone();
-        let mut excl_guard = state.custom_exclusions.write().await;
-        *excl_guard = req_excl;
-    }
+    let prev_root = state.project_root.read().await.clone();
+    let is_project_switch = prev_root != path;
+    let target_saved_settings = if is_project_switch {
+        load_project_settings(&path)
+    } else {
+        None
+    };
+
+    let custom_excl = if let Some(req_excl) = exclusions.clone() {
+        req_excl
+    } else if is_project_switch {
+        target_saved_settings
+            .as_ref()
+            .map(|s| s.exclusions.clone())
+            .unwrap_or_default()
+    } else {
+        state.custom_exclusions.read().await.clone()
+    };
+
+    let active_rules = if is_project_switch {
+        target_saved_settings
+            .as_ref()
+            .and_then(|s| s.active_cve_rules.clone())
+    } else {
+        state.active_cve_rules.read().await.clone()
+    };
+
+    let ignored_cwes = if is_project_switch {
+        target_saved_settings
+            .as_ref()
+            .and_then(|s| s.ignored_cwes.clone())
+            .unwrap_or_default()
+    } else {
+        state.ignored_cwes.read().await.clone()
+    };
 
     // 1. Détection automatique du type de projet
     let scan_path = path.clone();
@@ -770,10 +808,14 @@ pub async fn execute_project_pipeline(
         )
     });
 
+    if state.project_epoch.load(std::sync::atomic::Ordering::SeqCst) != my_epoch {
+        return state.graph.read().await.clone();
+    }
+
     let p_type = detection_report.project_type;
 
-    // 2. Scan selon la classification
-    let (active_graph, final_mode) = match p_type {
+    // 2. Scan selon la classification (sans muter AppState avant vérification d'époque)
+    let (active_graph, next_code_graph, next_vault_graph, final_mode) = match p_type {
         obsidian_vault::DetectedProjectType::PureObsidianVault => {
             let scan_path = path.clone();
             let vault_g = tokio::task::spawn_blocking(move || {
@@ -784,35 +826,31 @@ pub async fn execute_project_pipeline(
             .and_then(|r| r.ok())
             .unwrap_or_else(|| core_graph::graph::AetherGraph::new(&proj_display));
 
-            *state.code_graph.write().await = None;
-            *state.vault_graph.write().await = Some(vault_g.clone());
-            (vault_g, "vault".to_string())
+            (vault_g.clone(), None, Some(vault_g), "vault".to_string())
         }
         obsidian_vault::DetectedProjectType::PureCode => {
             let scan_path = path.clone();
             let excl = custom_excl.clone();
             let sel = state.plugin_selection.clone();
-            let active_rules = state.active_cve_rules.read().await.clone();
-            let ignored_cwes = state.ignored_cwes.read().await.clone();
+            let rules_clone = active_rules.clone();
+            let ignored_clone = ignored_cwes.clone();
             let mut code_g = tokio::task::spawn_blocking(move || {
                 let scanner = ProjectScanner::default().with_plugin_selection(sel);
                 scanner.scan_project_with_exclusions(&scan_path, &excl)
             })
             .await
             .unwrap_or_else(|_| core_graph::graph::AetherGraph::new(&proj_display));
-            apply_settings_filters_to_graph(&mut code_g, active_rules.as_deref(), &ignored_cwes);
+            apply_settings_filters_to_graph(&mut code_g, rules_clone.as_deref(), &ignored_clone);
 
-            *state.code_graph.write().await = Some(code_g.clone());
-            *state.vault_graph.write().await = None;
-            (code_g, "code".to_string())
+            (code_g.clone(), Some(code_g), None, "code".to_string())
         }
         obsidian_vault::DetectedProjectType::Mixed => {
             let scan_path1 = path.clone();
             let scan_path2 = path.clone();
             let excl = custom_excl.clone();
             let sel = state.plugin_selection.clone();
-            let active_rules = state.active_cve_rules.read().await.clone();
-            let ignored_cwes = state.ignored_cwes.read().await.clone();
+            let rules_clone = active_rules.clone();
+            let ignored_clone = ignored_cwes.clone();
 
             let (code_res, vault_res) = tokio::join!(
                 tokio::task::spawn_blocking(move || {
@@ -825,7 +863,7 @@ pub async fn execute_project_pipeline(
             );
 
             let mut code_g = code_res.unwrap_or_else(|_| core_graph::graph::AetherGraph::new(&proj_display));
-            apply_settings_filters_to_graph(&mut code_g, active_rules.as_deref(), &ignored_cwes);
+            apply_settings_filters_to_graph(&mut code_g, rules_clone.as_deref(), &ignored_clone);
             let vault_g = match vault_res {
                 Ok(Ok(g)) => g,
                 Ok(Err(e)) => {
@@ -838,29 +876,48 @@ pub async fn execute_project_pipeline(
                 }
             };
 
-            *state.code_graph.write().await = Some(code_g.clone());
-            *state.vault_graph.write().await = Some(vault_g.clone());
-
             let current_view = state.active_view_mode.read().await.clone();
-            if current_view == "vault" {
-                (vault_g, "vault".to_string())
+            if !is_project_switch && (current_view == "vault" || current_view == "vault-notes") {
+                (vault_g.clone(), Some(code_g), Some(vault_g), "vault".to_string())
             } else {
-                (code_g, "code".to_string())
+                (code_g.clone(), Some(code_g), Some(vault_g), "code".to_string())
             }
         }
     };
 
-    // 3. Mise à jour de l'état partagé
-    let prev_root = state.project_root.read().await.clone();
+    // Si un chargement de projet plus récent a démarré entre-temps, abandonner sans écraser l'état !
+    if state.project_epoch.load(std::sync::atomic::Ordering::SeqCst) != my_epoch {
+        return state.graph.read().await.clone();
+    }
+
+    // 3. Mise à jour atomique de l'état partagé et invalidation des caches
+    if exclusions.is_some() || is_project_switch {
+        *state.custom_exclusions.write().await = custom_excl;
+    }
+    if is_project_switch {
+        *state.active_cve_rules.write().await = active_rules;
+        *state.ignored_cwes.write().await = ignored_cwes;
+    }
+    *state.code_graph.write().await = next_code_graph;
+    *state.vault_graph.write().await = next_vault_graph;
     *state.project_type.write().await = p_type;
     *state.detection_report.write().await = Some(detection_report);
     *state.active_view_mode.write().await = final_mode.clone();
     *state.graph.write().await = active_graph.clone();
     *state.project_root.write().await = path.clone();
-    if prev_root != path {
+    *state.ui_graph_cache.write().await = None;
+    *state.mcp_graph_cache.write().await = None;
+    *state.git_raw_cache.lock().await = None;
+    *state.last_changed_files.write().await = Vec::new();
+    if is_project_switch {
         state.reload_telemetry_cache(&path).await;
     }
     state.graph_version.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    state.notify_graph_change_with_project(
+        Vec::new(),
+        if is_project_switch { "project_loaded" } else { "rescan" },
+        Some(clean_path_string(&path)),
+    );
 
     // 4. Audit SAST si code présent
     if let Some(ref code_g) = *state.code_graph.read().await {
@@ -977,7 +1034,7 @@ pub async fn execute_project_pipeline(
 
 pub async fn run_server_and_watcher(args: Args) -> Result<(), Box<dyn std::error::Error>> {
 
-    let project_root = fs::canonicalize(Path::new(&args.path)).unwrap_or_else(|_| PathBuf::from(&args.path));
+    let project_root = normalize_project_path(Path::new(&args.path));
     let (scanner, _) = match resolve_scanner_for_args(&project_root, args.plugins.as_deref()) {
         Ok(v) => v,
         Err(e) => {
@@ -1098,6 +1155,12 @@ pub async fn run_server_and_watcher(args: Args) -> Result<(), Box<dyn std::error
                     first_change_time = None;
                     last_change_time = None;
 
+                    // Capture the active project epoch before launching blocking scans so a
+                    // project switch mid-scan is NEVER overwritten by stale watcher results.
+                    let scan_epoch = watcher_state
+                        .project_epoch
+                        .load(std::sync::atomic::Ordering::SeqCst);
+
                     // Invalidate cached git status so subsequent git diff queries see disk changes immediately
                     *watcher_state.git_raw_cache.lock().await = None;
 
@@ -1151,7 +1214,9 @@ pub async fn run_server_and_watcher(args: Args) -> Result<(), Box<dyn std::error
                     *watcher_state.last_changed_files.write().await = rel_changed_files.clone();
 
                     if has_visual_changes && !has_md_changes && !has_code_changes {
-                        watcher_state.notify_graph_change(rel_changed_files, "visual");
+                        if watcher_state.project_epoch.load(std::sync::atomic::Ordering::SeqCst) == scan_epoch {
+                            watcher_state.notify_graph_change(rel_changed_files, "visual");
+                        }
                         continue;
                     }
 
@@ -1165,10 +1230,16 @@ pub async fn run_server_and_watcher(args: Args) -> Result<(), Box<dyn std::error
                         })
                         .await
                         {
+                            if watcher_state.project_epoch.load(std::sync::atomic::Ordering::SeqCst) != scan_epoch
+                                || *watcher_state.project_root.read().await != current_root
+                            {
+                                continue;
+                            }
                             *watcher_state.vault_graph.write().await = Some(v_graph.clone());
                             if is_vault_mode {
                                 *watcher_state.graph.write().await = v_graph;
                                 *watcher_state.ui_graph_cache.write().await = None;
+                                *watcher_state.mcp_graph_cache.write().await = None;
                                 watcher_state
                                     .graph_version
                                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1189,6 +1260,11 @@ pub async fn run_server_and_watcher(args: Args) -> Result<(), Box<dyn std::error
                         })
                         .await
                         {
+                            if watcher_state.project_epoch.load(std::sync::atomic::Ordering::SeqCst) != scan_epoch
+                                || *watcher_state.project_root.read().await != current_root
+                            {
+                                continue;
+                            }
                             apply_settings_filters_to_graph(
                                 &mut updated_graph,
                                 active_rules.as_deref(),
@@ -1200,6 +1276,7 @@ pub async fn run_server_and_watcher(args: Args) -> Result<(), Box<dyn std::error
                             if !is_vault_mode {
                                 *watcher_state.graph.write().await = updated_graph;
                                 *watcher_state.ui_graph_cache.write().await = None;
+                                *watcher_state.mcp_graph_cache.write().await = None;
                                 watcher_state
                                     .graph_version
                                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1207,7 +1284,11 @@ pub async fn run_server_and_watcher(args: Args) -> Result<(), Box<dyn std::error
                         }
                     }
 
-                    watcher_state.notify_graph_change(rel_changed_files, "watcher");
+                    if watcher_state.project_epoch.load(std::sync::atomic::Ordering::SeqCst) == scan_epoch
+                        && *watcher_state.project_root.read().await == current_root
+                    {
+                        watcher_state.notify_graph_change(rel_changed_files, "watcher");
+                    }
                 }
             }
         }
@@ -1319,17 +1400,25 @@ pub async fn run_server_and_watcher(args: Args) -> Result<(), Box<dyn std::error
                 let state = state_workspace.clone();
                 move || async move {
                     let p = state.project_root.read().await;
-                    axum::Json(serde_json::json!({ "workspace": p.to_string_lossy() }))
+                    axum::Json(serde_json::json!({ "workspace": clean_path_string(&p) }))
                 }
             })
             .post({
                 let state = state_workspace.clone();
                 move |axum::extract::Json(payload): axum::extract::Json<serde_json::Value>| async move {
                     if let Some(ws) = payload.get("workspace").and_then(|v| v.as_str()) {
-                        let mut p = state.project_root.write().await;
-                        *p = PathBuf::from(ws);
+                        let clean = ws.trim().trim_matches('"').trim_matches('\'');
+                        let target = PathBuf::from(clean.strip_prefix(r"\\?\").unwrap_or(clean));
+                        if target.is_dir() {
+                            let norm = normalize_project_path(&target);
+                            let current = state.project_root.read().await.clone();
+                            if norm != current {
+                                let _ = execute_project_pipeline(&state, norm, None).await;
+                            }
+                        }
                     }
-                    axum::Json(serde_json::json!({ "status": "ok" }))
+                    let active = state.project_root.read().await;
+                    axum::Json(serde_json::json!({ "status": "ok", "workspace": clean_path_string(&active) }))
                 }
             }),
         )
@@ -1662,11 +1751,13 @@ pub async fn run_server_and_watcher(args: Args) -> Result<(), Box<dyn std::error
                     let vv = state.visual_plugins_version.load(std::sync::atomic::Ordering::SeqCst);
                     let fv = state.fs_version.load(std::sync::atomic::Ordering::SeqCst);
                     let changed = state.last_changed_files.read().await.clone();
+                    let p_root = state.project_root.read().await.clone();
                     axum::Json(serde_json::json!({
                         "version": v,
                         "visual_version": vv,
                         "fs_version": fv,
-                        "changed_files": changed
+                        "changed_files": changed,
+                        "project_path": clean_path_string(&p_root)
                     }))
                 }
             }),
@@ -1680,6 +1771,10 @@ pub async fn run_server_and_watcher(args: Args) -> Result<(), Box<dyn std::error
                     async move {
                         use axum::response::sse::{Event, KeepAlive, Sse};
                         let rx = state.event_tx.subscribe();
+                        let initial_project_path = {
+                            let p = state.project_root.read().await;
+                            Some(clean_path_string(&p))
+                        };
                         let initial_event = api_routes::GraphWatchEvent {
                             version: state.graph_version.load(std::sync::atomic::Ordering::SeqCst),
                             visual_version: state
@@ -1688,6 +1783,7 @@ pub async fn run_server_and_watcher(args: Args) -> Result<(), Box<dyn std::error
                             fs_version: state.fs_version.load(std::sync::atomic::Ordering::SeqCst),
                             changed_files: Vec::new(),
                             kind: "sync".to_string(),
+                            project_path: initial_project_path,
                         };
                         let stream = futures_util::stream::unfold(
                             (rx, state, Some(initial_event)),
@@ -1716,6 +1812,10 @@ pub async fn run_server_and_watcher(args: Args) -> Result<(), Box<dyn std::error
                                         Err(tokio::sync::broadcast::error::RecvError::Lagged(
                                             _,
                                         )) => {
+                                            let cur_proj = {
+                                                let p = state.project_root.read().await;
+                                                Some(clean_path_string(&p))
+                                            };
                                             let sync_ev = api_routes::GraphWatchEvent {
                                                 version: state
                                                     .graph_version
@@ -1732,6 +1832,7 @@ pub async fn run_server_and_watcher(args: Args) -> Result<(), Box<dyn std::error
                                                     .await
                                                     .clone(),
                                                 kind: "lag_resync".to_string(),
+                                                project_path: cur_proj,
                                             };
                                             let data = serde_json::to_string(&sync_ev)
                                                 .unwrap_or_default();
@@ -1934,6 +2035,7 @@ pub async fn run_server_and_watcher(args: Args) -> Result<(), Box<dyn std::error
                     let mut blake3_hash = None;
                     let mut graph_opt = None;
                     if req.file_name.eq_ignore_ascii_case("README.md") {
+                        let scan_epoch = state.project_epoch.load(std::sync::atomic::Ordering::SeqCst);
                         if let Ok((_, h)) = sign_project_contracts(&canonical_p_root, Some(&req.folder)) {
                             blake3_hash = h;
                         }
@@ -1941,13 +2043,15 @@ pub async fn run_server_and_watcher(args: Args) -> Result<(), Box<dyn std::error
                         let scanner = ProjectScanner::default()
                             .with_plugin_selection(state.plugin_selection.clone());
                         let updated_graph = scanner.scan_project_with_exclusions(&canonical_p_root, &exclusions);
-                        {
+                        if state.project_epoch.load(std::sync::atomic::Ordering::SeqCst) == scan_epoch {
                             let mut cg_guard = state.code_graph.write().await;
                             *cg_guard = Some(updated_graph.clone());
                             let mut g_guard = state.graph.write().await;
                             *g_guard = updated_graph.clone();
+                            *state.ui_graph_cache.write().await = None;
+                            *state.mcp_graph_cache.write().await = None;
+                            state.graph_version.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         }
-                        state.graph_version.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         graph_opt = Some(updated_graph);
                     }
 
@@ -2743,17 +2847,22 @@ pub async fn run_server_and_watcher(args: Args) -> Result<(), Box<dyn std::error
                             .into_response();
                     }
 
+                    let scan_epoch = state.project_epoch.load(std::sync::atomic::Ordering::SeqCst);
                     let exclusions = state.custom_exclusions.read().await.clone();
                     let scanner = ProjectScanner::default()
                         .with_plugin_selection(state.plugin_selection.clone());
                     let new_graph = scanner.scan_project_with_exclusions(&p_root, &exclusions);
-                    {
-                        let mut cg_guard = state.code_graph.write().await;
-                        *cg_guard = Some(new_graph.clone());
+                    if state.project_epoch.load(std::sync::atomic::Ordering::SeqCst) == scan_epoch {
+                        {
+                            let mut cg_guard = state.code_graph.write().await;
+                            *cg_guard = Some(new_graph.clone());
+                        }
+                        let mut g_guard = state.graph.write().await;
+                        *g_guard = new_graph.clone();
+                        *state.ui_graph_cache.write().await = None;
+                        *state.mcp_graph_cache.write().await = None;
+                        state.graph_version.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     }
-                    let mut g_guard = state.graph.write().await;
-                    *g_guard = new_graph.clone();
-                    state.graph_version.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
                     let created_symbol = req.file_path.replace(['/', '\\'], "::");
                     (
@@ -3191,24 +3300,39 @@ pub async fn run_server_and_watcher(args: Args) -> Result<(), Box<dyn std::error
                         || ignored_changed;
 
                     let (total_nodes, total_edges) = if needs_rescan {
-                        let scanner = ProjectScanner::default()
-                            .with_plugin_selection(state.plugin_selection.clone());
-                        let mut new_graph = scanner.scan_project_with_exclusions(&p_root, &merged_exclusions);
+                        let scan_epoch = state.project_epoch.load(std::sync::atomic::Ordering::SeqCst);
+                        let scan_root = p_root.clone();
+                        let scan_excl = merged_exclusions.clone();
+                        let sel = state.plugin_selection.clone();
+                        let mut new_graph = tokio::task::spawn_blocking(move || {
+                            let scanner = ProjectScanner::default().with_plugin_selection(sel);
+                            scanner.scan_project_with_exclusions(&scan_root, &scan_excl)
+                        })
+                        .await
+                        .unwrap_or_else(|_| core_graph::graph::AetherGraph::new("Project"));
                         apply_settings_filters_to_graph(
                             &mut new_graph,
                             active_opt.as_deref(),
                             &ignored_cwes,
                         );
-                        let tn = new_graph.nodes.len();
-                        let te = new_graph.edges.len();
-                        {
-                            let mut cg_guard = state.code_graph.write().await;
-                            *cg_guard = Some(new_graph.clone());
+                        if state.project_epoch.load(std::sync::atomic::Ordering::SeqCst) == scan_epoch {
+                            let tn = new_graph.nodes.len();
+                            let te = new_graph.edges.len();
+                            {
+                                let mut cg_guard = state.code_graph.write().await;
+                                *cg_guard = Some(new_graph.clone());
+                            }
+                            let mut g_guard = state.graph.write().await;
+                            *g_guard = new_graph;
+                            *state.ui_graph_cache.write().await = None;
+                            *state.mcp_graph_cache.write().await = None;
+                            state.graph_version.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            state.notify_graph_change(Vec::new(), "settings");
+                            (tn, te)
+                        } else {
+                            let g_guard = state.graph.read().await;
+                            (g_guard.nodes.len(), g_guard.edges.len())
                         }
-                        let mut g_guard = state.graph.write().await;
-                        *g_guard = new_graph;
-                        state.graph_version.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        (tn, te)
                     } else {
                         let g_guard = state.graph.read().await;
                         (g_guard.nodes.len(), g_guard.edges.len())
@@ -3400,6 +3524,7 @@ async fn rescan_and_sync_after_contracts(
     let sel = state.plugin_selection.clone();
     let scan_root = canonical_root.to_path_buf();
 
+    let scan_epoch = state.project_epoch.load(std::sync::atomic::Ordering::SeqCst);
     let mut new_graph = tokio::task::spawn_blocking(move || {
         let scanner = ProjectScanner::default().with_plugin_selection(sel);
         scanner.scan_project_with_exclusions(&scan_root, &exclusions)
@@ -3419,6 +3544,10 @@ async fn rescan_and_sync_after_contracts(
 
     apply_settings_filters_to_graph(&mut new_graph, active_rules.as_deref(), &ignored_cwes);
 
+    if state.project_epoch.load(std::sync::atomic::Ordering::SeqCst) != scan_epoch {
+        return Ok(state.graph.read().await.clone());
+    }
+
     {
         let mut cg_guard = state.code_graph.write().await;
         *cg_guard = Some(new_graph.clone());
@@ -3429,6 +3558,7 @@ async fn rescan_and_sync_after_contracts(
         *g_guard = new_graph.clone();
     }
     *state.ui_graph_cache.write().await = None;
+    *state.mcp_graph_cache.write().await = None;
     state
         .graph_version
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
